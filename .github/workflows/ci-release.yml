@@ -58,7 +58,7 @@ jobs:
             -import-objc-header Host/Bridge/InkoraCore.h \
             Host/main.swift Host/App/*.swift Host/Web/*.swift Host/Bridge/*.swift Host/Diagnostics/*.swift \
             Core/target/release/libinkora_preview_core.a -o "$RUNNER_TEMP/bifrost-text-host"
-          lipo -verify_arch arm64 "$RUNNER_TEMP/bifrost-text-host"
+          lipo "$RUNNER_TEMP/bifrost-text-host" -verify_arch arm64
       - name: Compile Windows host (synthetic assets, no package)
         if: runner.os == 'Windows' && vars.BIFROST_TEXT_CI_ASSETS != '1'
         shell: bash
