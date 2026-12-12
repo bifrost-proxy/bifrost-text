@@ -146,6 +146,43 @@ fn approved_existing_file_can_be_atomically_replaced() {
     assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn failed_repeat_keeps_previous_export_and_can_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let workspace = Workspace::new();
+    let path = workspace.0.join("双语报告.txt");
+    let mut export = Exports::default();
+    let token = export
+        .pick(&args("txt"), |_, _| Ok(Some(path.clone())))
+        .unwrap();
+    let original = "正文 / Original";
+    export.text(&[token.clone(), json!(original)]).unwrap();
+
+    assert_eq!(export.pick(&args("txt"), |_, _| Ok(None)), Ok(Value::Null));
+    assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+
+    // A reader that does not share DELETE denies the final replacement,
+    // but still allows validation of the existing file before the rename.
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(&path)
+        .unwrap();
+    let replacement = "更新 / Updated";
+    assert_eq!(export.text(&[token.clone(), json!(replacement)]), Err(IO));
+    assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 1);
+    drop(reader);
+
+    export.text(&[token.clone(), json!(replacement)]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), replacement.as_bytes());
+    assert_eq!(export.last(&[token]).unwrap(), path.canonicalize().unwrap());
+    assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 1);
+}
+
 #[test]
 fn html_rewrites_output_and_constrains_script_execution() {
     let simple = format!(
