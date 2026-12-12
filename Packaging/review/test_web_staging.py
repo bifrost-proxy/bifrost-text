@@ -32,7 +32,7 @@ class WebStaging(unittest.TestCase):
         (self.base / "NOTICE").write_bytes(b"synthetic notice\r\n")
         self.manifest = []
         for name, content in {
-            "index.html": b'<script type="module" crossorigin src="./assets/index-Duzg9UqK.js"></script>',
+            "index.html": b'<head><title>Old label</title><script type="module" crossorigin src="./assets/index-Duzg9UqK.js"></script></head>',
             "assets/index-Duzg9UqK.js": b"/* synthetic */",
             "assets/sample.woff": b"test",
         }.items():
@@ -61,6 +61,8 @@ class WebStaging(unittest.TestCase):
         self.assertEqual((self.web.parent / "LICENSE").read_bytes(), b"synthetic license\n")
         self.assertEqual((self.web / "assets/index-Duzg9UqK.js").read_bytes(), b"/* synthetic */\n")
         self.assertIn("bridge/startup.mjs", (self.web / "index.html").read_text())
+        self.assertIn("<title>Bdoc</title>", (self.web / "index.html").read_text())
+        self.assertIn("document.title = 'Bdoc'", (self.web / "bridge/startup.mjs").read_text())
 
     def test_changed_text(self):
         (self.base / "readable/index.html").write_bytes(b"different")

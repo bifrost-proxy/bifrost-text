@@ -13,7 +13,7 @@ enum RuntimeEvidence {
         let probe = "JSON.stringify({text:document.body.innerText.slice(0,1000), editors:document.querySelectorAll('[contenteditable=true]').length})"
         web.evaluateJavaScript(probe) { result, error in
             let text = result as? String ?? ""
-            guard text.contains("Inkora · 本地重建预览"), !text.contains("\"editors\":0") else {
+            guard text.contains("Bdoc · 本地预览"), !text.contains("\"editors\":0") else {
                 guard attempt < 35 else { previewFail("Editor did not become ready: \(text) \(String(describing: error))") }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                     verify(web, snapshotPath: snapshotPath, exitAfterSnapshot: exitAfterSnapshot, attempt: attempt + 1)

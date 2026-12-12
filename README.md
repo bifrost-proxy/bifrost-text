@@ -1,4 +1,4 @@
-# bifrost-text
+# Bdoc
 
 A desktop Markdown editor under development, with a Rust core and native hosts
 for macOS (Apple Silicon, WebKit) and Windows (x64, WebView2).

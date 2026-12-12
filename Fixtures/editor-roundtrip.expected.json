@@ -1,11 +1,11 @@
 {
-  "markdown": "# Inkora · 本地重建预览\n\n这是一份合成文档，用来验证从发行包恢复的 **Markdown 编辑器**。（回归检查）\n\n## 今日笔记\n\n> 先记录想法，再把它整理成能执行的下一步。\n\n- [x] 恢复发行版 Web 资源\n- [x] 用独立 WebKit 壳启动\n- [x] 用独立工作区保留文档、草稿与历史\n\n| 组件 | 这一版 |\n| --- | --- |\n| Markdown 编辑 | 恢复出的原版前端 |\n| 文档与设置 | 独立工作区内保存，可重开恢复 |\n| 更新、上传、外部命令 | 禁用 |\n\n```rust\nfn main() {\n    println!(\"Hello, Inkora!\");\n}\n```\n",
+  "markdown": "# Bdoc · 本地预览\n\n这是一份合成文档，用来验证从发行包恢复的 **Markdown 编辑器**。（回归检查）\n\n## 今日笔记\n\n> 先记录想法，再把它整理成能执行的下一步。\n\n- [x] 恢复发行版 Web 资源\n- [x] 用独立 WebKit 壳启动\n- [x] 用独立工作区保留文档、草稿与历史\n\n| 组件 | 这一版 |\n| --- | --- |\n| Markdown 编辑 | 恢复出的原版前端 |\n| 文档与设置 | 独立工作区内保存，可重开恢复 |\n| 更新、上传、外部命令 | 禁用 |\n\n```rust\nfn main() {\n    println!(\"Hello, Bdoc!\");\n}\n```\n",
   "rendered": [
-    "Inkora · 本地重建预览",
+    "Bdoc · 本地预览",
     "Markdown 编辑器",
     "先记录想法，再把它整理成能执行的下一步。",
     "组件这一版Markdown 编辑恢复出的原版前端文档与设置独立工作区内保存，可重开恢复更新、上传、外部命令禁用",
-    "fn main() {\n    println!(\"Hello, Inkora!\");\n}",
+    "fn main() {\n    println!(\"Hello, Bdoc!\");\n}",
     3
   ]
 }

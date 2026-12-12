@@ -94,7 +94,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = events.create_proxy();
     let window = WindowBuilder::new()
-        .with_title("Bifrost Text · 离线预览")
+        .with_title("Bdoc")
         .with_inner_size(LogicalSize::new(1180.0, 780.0))
         .with_min_inner_size(LogicalSize::new(680.0, 360.0))
         .with_visible(false)

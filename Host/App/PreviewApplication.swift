@@ -9,7 +9,7 @@ final class EditorWindow: NSWindow {
         super.init(contentRect: editor.frame,
                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                    backing: .buffered, defer: false)
-        title = "bifrost-text · Offline"
+        title = "Bdoc"
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .none
@@ -111,8 +111,8 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private func installMenu() {
         let bar = NSMenu()
         let appItem = NSMenuItem()
-        appItem.submenu = NSMenu(title: "bifrost-text")
-        appItem.submenu?.addItem(withTitle:"退出 bifrost-text",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        appItem.submenu = NSMenu(title: "Bdoc")
+        appItem.submenu?.addItem(withTitle:"退出 Bdoc",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         bar.addItem(appItem)
         let file = NSMenuItem()
         file.submenu = NSMenu(title:"文件")

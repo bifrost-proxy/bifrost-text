@@ -16,7 +16,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.bifrost-proxy.bifrost-text.preview</string>
 <key>CFBundleExecutable</key><string>InkoraPreview</string>
-<key>CFBundleName</key><string>bifrost-text</string>
+<key>CFBundleName</key><string>Bdoc</string>
+<key>CFBundleDisplayName</key><string>Bdoc</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>CFBundleShortVersionString</key><string>$version</string>

@@ -85,6 +85,10 @@ fixture = {
 (web.parent / 'fixture.json').write_text(json.dumps(fixture, ensure_ascii=True) + '\n')
 entry = web / 'index.html'
 body = entry.read_text()
+# Product branding belongs to our staging layer, not the recovered asset tree.
+body, titles = re.subn(r'<title\b[^>]*>[^<]*</title>', '<title>Bdoc</title>', body, count=1, flags=re.I)
+if titles == 0:
+    body, _ = re.subn(r'(<head\b[^>]*>)', r'\1<title>Bdoc</title>', body, count=1, flags=re.I)
 pattern = r'(<script type="module" crossorigin src=")(\./assets/[A-Za-z0-9_.-]+\.js)("></script>)'
 matches = list(re.finditer(pattern, body))
 if len(matches) != 1:
@@ -94,5 +98,6 @@ relative = '.' + matches[0].group(2)
     "import {createBridge} from './Adapter/TauriPreview.mjs';\n"
     "Object.defineProperty(window,'__TAURI_INTERNALS__',{value:createBridge()});\n"
     "await import(" + json.dumps(relative) + ");\n"
+    "document.title = 'Bdoc';\n"
 )
 entry.write_text(re.sub(pattern, r'\g<1>./bridge/startup.mjs\g<3>', body, count=1))

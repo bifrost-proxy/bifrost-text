@@ -9,6 +9,7 @@ enum EditorRoundTrip {
         }
         let script = """
         const mark = '（回归检查）';
+        if (document.title !== 'Bdoc') throw Error('Unexpected app name: ' + document.title);
         const editor = document.querySelector('.ProseMirror[contenteditable="true"]');
         if (!editor) throw Error('Rich Markdown editor not mounted');
         const signature = () => {
@@ -17,10 +18,10 @@ enum EditorRoundTrip {
             text('pre'), editor.querySelectorAll('li').length];
         };
         const before = signature();
-        if (!before[0]?.includes('Inkora · 本地重建预览') ||
+        if (!before[0]?.includes('Bdoc · 本地预览') ||
             before[1] !== 'Markdown 编辑器' || !before[2]?.includes('先记录想法') ||
             !before[3]?.includes('独立工作区内保存') ||
-            !before[4]?.includes('Hello, Inkora!') || before[5] !== 3) {
+            !before[4]?.includes('Hello, Bdoc!') || before[5] !== 3) {
           throw Error('Baseline structure not found: ' + JSON.stringify(before));
         }
         const read = () => window.__TAURI_INTERNALS__.invoke('ipc', {

@@ -1,4 +1,4 @@
-# Inkora · 本地重建预览
+# Bdoc · 本地预览
 
 这是一份合成文档，用来验证从发行包恢复的 **Markdown 编辑器**。
 
@@ -18,6 +18,6 @@
 
 ```rust
 fn main() {
-    println!("Hello, Inkora!");
+    println!("Hello, Bdoc!");
 }
 ```
