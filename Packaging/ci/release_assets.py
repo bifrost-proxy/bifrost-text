@@ -18,6 +18,10 @@ WIN_EXE = "bifrost-text.exe"
 def check_members(archive):
     seen = set()
     for entry in archive.infolist():
+        # ZipInfo may normalize a noncanonical archive member on Windows.
+        # Validate the original spelling before applying path checks.
+        if entry.orig_filename != entry.filename:
+            raise ValueError(f"Invalid ZIP member spelling: {entry.orig_filename!r}")
         name = entry.filename.rstrip("/")
         parts = name.split("/")
         if (not name or "\\" in name or ":" in name or
