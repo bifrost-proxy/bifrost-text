@@ -127,7 +127,11 @@ class ReleaseGuard(unittest.TestCase):
     def test_unwanted_zip_entries(self):
         link = zipfile.ZipInfo("link")
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
-        for entry in ("a/._file", "__MACOSX/file", "a/.DS_Store", "../x", "/x", "a\\b",
+        backslash_name = zipfile.ZipInfo("a-b")
+        # ZipInfo normalizes separators on the host during construction.
+        # Keep the literal archive name identical on Windows and macOS.
+        backslash_name.filename = "a" + chr(92) + "b"
+        for entry in ("a/._file", "__MACOSX/file", "a/.DS_Store", "../x", "/x", backslash_name,
                       "BIFROST-TEXT.EXE", link):
             with self.subTest(entry=entry):
                 self.windows()

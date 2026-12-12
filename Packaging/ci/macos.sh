@@ -12,6 +12,6 @@ ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$zip"
 ditto -x -k "$zip" "$work/unpacked"
 unpacked="$work/unpacked/bifrost-text.app"
 codesign --verify --strict "$unpacked"
-lipo -verify_arch arm64 "$unpacked/Contents/MacOS/InkoraPreview"
+lipo "$unpacked/Contents/MacOS/InkoraPreview" -verify_arch arm64
 python3 Tests/editor-roundtrip.py "$unpacked"
 python3 Tests/folder-roundtrip.py "$unpacked"
