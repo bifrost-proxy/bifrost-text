@@ -102,6 +102,8 @@ impl Core {
             match channel {
                 "fs:read" => return self.local.read(first),
                 "fs:stat" => return self.local.stat(first),
+                "fs:rename" => return self.local.rename(first, second),
+                "import:file" => return Ok(self.local.read(first)?["content"].clone()),
                 "fs:write" => {
                     return self
                         .local

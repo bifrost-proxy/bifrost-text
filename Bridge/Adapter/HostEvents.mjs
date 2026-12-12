@@ -1,7 +1,7 @@
 // The native host chooses eligible commands; the renderer advertises its catalog.
 // This transport has no native privileges and never dispatches IPC channel names.
 const bootstrap = ['file.open','file.openFolder','file.save','file.saveAs','edit.findInFolder','app.preferences','help.about'];
-const allowedEvents = new Set(['window:fullscreen','app:request-close']);
+const allowedEvents = new Set(['window:fullscreen','app:request-close','app:open-paths']);
 const isID = value => typeof value === 'string' && value.length < 96 && /^[A-Za-z][\w-]*(?:[.:][\w-]+)+$/.test(value);
 export function createHostEvents() {
   let next = 1;
@@ -43,7 +43,14 @@ export function createHostEvents() {
     customThemes(list) {
       custom = new Set((Array.isArray(list) ? list : []).slice(0,32).map(x=>x?.id).filter(x=>typeof x==='string' && /^custom-[a-f0-9]{16}$/.test(x)));
     },
-    event(channel,arg) { return allowedEvents.has(channel) && emit(channel,channel==='window:fullscreen'?[arg===true]:[]); },
+    event(channel,arg) {
+      if(!allowedEvents.has(channel))return false;
+      if(channel==='app:open-paths') {
+        if(!Array.isArray(arg?.files) || arg.files.length>24 || !arg.files.every(f=>typeof f==='string'&&f.length<=4096))return false;
+        return emit(channel,[{files:arg.files,folder:null}]);
+      }
+      return emit(channel,channel==='window:fullscreen'?[arg===true]:[]);
+    },
     command(command,arg) {
       if(command==='theme.set' || command==='codeTheme.set'){
         const palette=command==='theme.set'?themes:codeThemes;

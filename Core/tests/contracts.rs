@@ -421,3 +421,34 @@ fn custom_css_themes_are_bounded_local_and_stable() {
         original
     );
 }
+
+#[test]
+fn chosen_file_rename_transfers_grant_and_never_overwrites() {
+    let temp = Temp::new();
+    let src = temp.0.join("原 文件.md");
+    let existing = temp.0.join("冲突.md");
+    let dst = temp.0.join("改名 后.md");
+    let exact = b"\xef\xbb\xbf# old\r\n";
+    std::fs::write(&src, exact).unwrap();
+    std::fs::write(&existing, b"keep").unwrap();
+    let mut c = temp.open().unwrap();
+    let id = c.grant_local_file(&src, true, false).unwrap();
+    for name in ["../escape.md", "nested/file.md", "file.exe", "冲突.md"] {
+        assert!(
+            call(&mut c, "fs:rename", json!([id, name])).is_err(),
+            "{name}"
+        );
+    }
+    assert_eq!(std::fs::read(&src).unwrap(), exact);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    let new = call(&mut c, "fs:rename", json!([id, "改名 后.md"])).unwrap();
+    assert!(!src.exists());
+    assert_eq!(std::fs::read(&dst).unwrap(), exact);
+    assert!(call(&mut c, "fs:write", json!([id, "no"])).is_err());
+    assert_eq!(
+        call(&mut c, "import:file", json!([new])).unwrap(),
+        "# old\n"
+    );
+    call(&mut c, "fs:write", json!([new, "# next\n"])).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"\xef\xbb\xbf# next\r\n");
+}

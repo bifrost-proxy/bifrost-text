@@ -56,3 +56,42 @@ pub fn open_regular(options: &mut OpenOptions, path: &Path) -> io::Result<File> 
     }
     Ok(f)
 }
+
+pub fn rename_new(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+    {
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            source,
+            rustix::fs::CWD,
+            target,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+        let target: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        // No REPLACE_EXISTING or cross-volume copy. The request is restricted to one folder.
+        if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
+    {
+        let _ = (source, target);
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "No safe no-replace rename primitive",
+        ))
+    }
+}

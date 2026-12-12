@@ -11,7 +11,7 @@
       "recoverDrafts": true,
       "keepHistory": true,
       "historyLimit": 40,
-      "saveRecent": false
+      "saveRecent": true
     },
     "appearance": {
       "themeMode": "system",

@@ -62,6 +62,11 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private lazy var menus = DesktopMenu(installGlobally: !snapshotOnly) { [weak self] in self?.sendMenu($0,$1) }
     private enum CloseAction { case closeWindow, quit }
     private var closePending: CloseAction?
+    private var bridge: NativeBridge?
+    private var recent: RecentDocuments?
+    private var saveRecent = false
+    private var catalogReady = false
+    private var approvedOpenQueue: [URL] = []
     private var fullscreenTarget: Bool?
     var window: NSWindow!
     var web: WKWebView!
@@ -94,11 +99,28 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             do { RuntimeEvidence.selectedFolder = try bridge.grantFolder(URL(fileURLWithPath: args[i+1])) }
             catch { previewFail("Test folder grant failed: \(error.localizedDescription)") }
         }
+        self.bridge=bridge
+        if snapshotOnly, args.contains("--verify-recent-seed"), let path=explicitWorkspace {
+            approvedOpenQueue = ["甲目录","乙目录"].map {
+                path.appendingPathComponent($0).appendingPathComponent("同名.md")
+            }
+        }
+        if let workspace { recent=RecentDocuments(workspace:workspace) }
+        bridge.recentChanged = { [weak self] enabled in
+            guard let self else {return}
+            self.saveRecent=enabled
+            self.menus.updateRecent(enabled ? self.recent?.entries ?? []:[])
+        }
+        bridge.openedFile = { [weak self] url,old in self?.noteRecent(url,replacing:old) }
         bridge.desktopClose = { [weak self] confirmed in self?.finishClose(confirmed) }
         bridge.desktopThemeList = { [weak self] value in self?.menus.updateCustomThemes(value) }
         bridge.desktopMenu = { [weak self] channel, value in
             guard let self else { return false }
-            if channel == "menu:data" { return self.menus.accept(value) }
+            if channel == "menu:data" {
+                self.catalogReady=self.menus.accept(value)
+                if self.catalogReady { self.drainOpenQueue() }
+                return self.catalogReady
+            }
             if let update=value as? [String:Any] {
                 if channel == "menu:update" { self.menus.update(update); return true }
                 if channel == "window:set" { self.setEditorWindow(update); return true }
@@ -125,7 +147,36 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             }
         }
     }
+    private func noteRecent(_ url:URL,replacing old:URL?=nil) {
+        guard saveRecent else {return}
+        recent?.record(url,replacing:old)
+        menus.updateRecent(recent?.entries ?? [])
+    }
+    func application(_ application:NSApplication,open urls:[URL]) {
+        guard !snapshotOnly else {return}
+        approvedOpenQueue.append(contentsOf:urls.prefix(max(0,24-approvedOpenQueue.count)))
+        drainOpenQueue()
+    }
+    private func drainOpenQueue() {
+        guard catalogReady,let bridge,!approvedOpenQueue.isEmpty else {return}
+        let list=approvedOpenQueue
+        approvedOpenQueue.removeAll()
+        let files=list.compactMap { url -> String? in
+            guard let id=try? bridge.grant(url,mayCreate:false) else {return nil}
+            noteRecent(URL(fileURLWithPath:id));return id
+        }
+        if !files.isEmpty {
+            web?.callAsyncJavaScript("return window.__inkoraNativeEvent?.('app:open-paths', {files})",
+                                    arguments:["files":files],in:nil,in:.page) { _ in }
+        }
+    }
     private func sendMenu(_ command: String, _ argument: String?) {
+        if command=="desktop.recent",let argument,let id=UUID(uuidString:argument) {
+            if let url=recent?.resolve(id) { approvedOpenQueue.append(url);drainOpenQueue() }
+            else { recent?.remove(id);menus.updateRecent(recent?.entries ?? []) }
+            return
+        }
+        if command=="file.clearRecent" {recent?.clear();menus.updateRecent([])}
         web?.callAsyncJavaScript("return window.__inkoraNativeMenu?.(command, arg)",
                                 arguments:["command":command,"arg":argument as Any? ?? NSNull()],
                                 in:nil,in:.page) { _ in }
@@ -182,6 +233,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation:WKNavigation!,withError error:Error) { previewFail(String(describing:error)) }
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
+        if snapshotOnly && (CommandLine.arguments.contains("--verify-recent-seed") || CommandLine.arguments.contains("--verify-recent-open")) {
+            RecentEvidence.verify(web,menu:menus.menu,reopen:CommandLine.arguments.contains("--verify-recent-open"))
+            return
+        }
         if snapshotOnly && CommandLine.arguments.contains("--verify-desktop-menu") {
             DesktopMenuEvidence.verify(web, window:window, menu:menus.menu)
             return

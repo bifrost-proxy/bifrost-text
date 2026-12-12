@@ -6,6 +6,9 @@ import WebKit
 final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let picker = NativeFilePicker()
     private let workspace: URL?
+    private var localFiles: Set<String> = []
+    var openedFile: ((URL,URL?) -> Void)?
+    var recentChanged: ((Bool) -> Void)?
     var desktopClose: ((Bool) -> Void)?
     var desktopThemeList: ((Any) -> Void)?
     var desktopMenu: ((String, Any) -> Bool)?
@@ -38,6 +41,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             let response = (try? JSONSerialization.jsonObject(with: Data(String(cString: output).utf8))) as? [String: Any]
             throw BridgeError.message(response?["error"] as? String ?? "文件授权失败")
         }
+        localFiles.insert(id)
         return id
     }
 
@@ -148,9 +152,22 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 respond(NSNull(), replyHandler)
                 return
+            case "shell:reveal":
+                guard let args=request["args"] as? [String],args.count==1,let id=args.first,
+                      localFiles.contains(id),!CommandLine.arguments.contains("--snapshot-only"),
+                      let values=try? URL(fileURLWithPath:id).resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+                      values.isRegularFile==true,values.isSymbolicLink != true else {
+                    replyHandler(nil,"仅可显示已授权的本地文件"); return
+                }
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:id)])
+                respond(NSNull(),replyHandler);return
             case "dialog:openFiles" where !CommandLine.arguments.contains("--snapshot-only"):
                 picker.chooseOpen { urls in
-                    do { self.respond(try urls.map { try self.grant($0, mayCreate: false) }, replyHandler) }
+                    do {
+                        let approved=try urls.map { try self.grant($0, mayCreate:false) }
+                        for id in approved { self.openedFile?(URL(fileURLWithPath:id),nil) }
+                        self.respond(approved,replyHandler)
+                    }
                     catch { replyHandler(nil,error.localizedDescription) }
                 }
                 return
@@ -179,9 +196,28 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         }) else { replyHandler(nil, "内核无法处理此请求"); return }
         defer { inkora_response_free(output) }
         let response=String(cString:output)
-        if let request=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any], request["channel"] as? String=="themes:list",
-           let decoded=(try? JSONSerialization.jsonObject(with:Data(response.utf8))) as? [String:Any], let list=decoded["value"] {
-            desktopThemeList?(list)
+        if let request=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+           let decoded=(try? JSONSerialization.jsonObject(with:Data(response.utf8))) as? [String:Any],
+           decoded["ok"] as? Bool==true {
+            let channel=request["channel"] as? String
+            let args=request["args"] as? [Any] ?? []
+            switch channel {
+            case "themes:list": if let list=decoded["value"] { desktopThemeList?(list) }
+            case "fs:rename":
+                if let old=args.first as? String,localFiles.contains(old),let new=decoded["value"] as? String {
+                    localFiles.remove(old);localFiles.insert(new)
+                    openedFile?(URL(fileURLWithPath:new),URL(fileURLWithPath:old))
+                }
+            case "fs:write":
+                if let id=args.first as? String,localFiles.contains(id) {openedFile?(URL(fileURLWithPath:id),nil)}
+            case "window:init":
+                if let x=decoded["value"] as? [String:Any],let s=x["settings"] as? [String:Any],
+                   let g=s["general"] as? [String:Any],let flag=g["saveRecent"] as? Bool { recentChanged?(flag) }
+            case "settings:set","settings:replace":
+                if let s=decoded["value"] as? [String:Any],let g=s["general"] as? [String:Any],
+                   let flag=g["saveRecent"] as? Bool { recentChanged?(flag) }
+            default: break
+            }
         }
         replyHandler(response, nil)
     }

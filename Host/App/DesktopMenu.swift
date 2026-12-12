@@ -27,7 +27,7 @@ final class DesktopMenu: NSObject {
     private static let local: Set<String> = [
         "app.preferences","help.about","help.shortcuts","help.quickStart","help.markdownRef",
         "file.new","file.newFromTemplate","file.open","file.openFolder","file.quickOpen","file.reopenClosed",
-        "file.clearRecent","file.save","file.saveAs","file.saveAll","file.properties","file.history","file.closeTab",
+        "file.clearRecent","file.rename","file.reveal","file.import","file.save","file.saveAs","file.saveAll","file.properties","file.history","file.closeTab",
         "edit.undo","edit.redo","edit.selectWord","edit.selectLine","edit.selectScope","edit.selectBlock",
         "edit.addCaretAbove","edit.addCaretBelow","edit.deleteWord","edit.deleteLine","edit.deleteScope","edit.deleteBlock",
         "edit.moveUp","edit.moveDown","edit.jumpTop","edit.jumpSelection","edit.jumpBottom","edit.find","edit.findNext","edit.findPrev",
@@ -38,6 +38,7 @@ final class DesktopMenu: NSObject {
         "theme.openFolder","view.alwaysOnTop","view.actualSize","view.zoomIn","view.zoomOut","view.nextTab","view.prevTab"
     ]
     private let dispatch: (String,String?) -> Void
+    private var recent: [RecentDocuments.Entry] = []
     private var catalog: Catalog?
     private var installed: [Catalog.Theme] = []
     private var items: [String:[NSMenuItem]] = [:]
@@ -62,6 +63,11 @@ final class DesktopMenu: NSObject {
         catalog=parsed
         rebuild(parsed)
         return true
+    }
+    func updateRecent(_ entries:[RecentDocuments.Entry]) {
+        guard recent != entries else {return}
+        recent=entries
+        rebuild(catalog)
     }
     func updateCustomThemes(_ value: Any) {
         guard let rows=value as? [[String:Any]] else { return }
@@ -116,8 +122,16 @@ final class DesktopMenu: NSObject {
                 } else if let title=node.label {
                     let sub=submenu(tr(title),menu)
                     if node.dynamic=="recent" {
-                        let empty=NSMenuItem(title:tr("No Recent Files"),action:nil,keyEquivalent:"")
-                        empty.isEnabled=false; sub.addItem(empty)
+                        if recent.isEmpty {
+                            let empty=NSMenuItem(title:tr("No Recent Files"),action:nil,keyEquivalent:"")
+                            empty.isEnabled=false; sub.addItem(empty)
+                        } else {
+                            for entry in recent {
+                                sub.addItem(make("desktop.recent",entry.filename+" ("+entry.parent+")",nil,arg:entry.id.uuidString))
+                            }
+                            sub.addItem(.separator())
+                            sub.addItem(make("file.clearRecent",tr("Clear Recent Files"),nil))
+                        }
                     } else if node.dynamic=="themes" || node.dynamic=="codeThemes" {
                         let isPage=node.dynamic=="themes"
                         for theme in (isPage ? (catalog?.themes ?? []) + installed : catalog?.codeThemes ?? []) {
@@ -160,7 +174,7 @@ final class DesktopMenu: NSObject {
     private func make(_ id:String,_ title:String,_ key:String?,arg:String?=nil)->NSMenuItem {
         // Do not expose shell/network/update/export operations until the native
         // API actually implements them and the corresponding behavior is tested.
-        let enabled = id != "table.copy" && (Self.local.contains(id) || id=="theme.set" || id=="codeTheme.set"
+        let enabled = id != "table.copy" && (id=="desktop.recent" || Self.local.contains(id) || id=="theme.set" || id=="codeTheme.set"
             || (id.hasPrefix("para.") || id.hasPrefix("fmt.") || id.hasPrefix("table.")))
         let item=NSMenuItem(title:title,action:enabled ? #selector(run(_:)):nil,keyEquivalent:"")
         item.isEnabled=enabled

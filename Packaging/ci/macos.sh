@@ -17,3 +17,5 @@ python3 Tests/editor-roundtrip.py "$unpacked"
 python3 Tests/folder-roundtrip.py "$unpacked"
 
 python3 Tests/menu-roundtrip.py "$unpacked"
+
+python3 Tests/recent-roundtrip.py "$unpacked"
