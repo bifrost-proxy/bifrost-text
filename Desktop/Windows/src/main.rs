@@ -2,6 +2,10 @@
 mod bridge;
 #[cfg(windows)]
 mod host;
+#[cfg(any(windows, test))]
+mod menu;
+#[cfg(windows)]
+mod native_menu;
 #[cfg(windows)]
 mod picker;
 #[cfg(test)]

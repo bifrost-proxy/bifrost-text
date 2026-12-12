@@ -13,12 +13,12 @@ async function smokeFolder() {
     throw Error('Folder UI did not reach its expected state');
   };
   try {
-    await wait(() => document.querySelector('.ProseMirror') && window.__inkoraNativeMenu);
-    window.__inkoraNativeMenu('file.openFolder');
+    await wait(() => document.querySelector('.ProseMirror') && window.__bdocNativeMenuReady);
+    window.ipc.postMessage('smoke-menu:file.openFolder');
     const first = await wait(() => [...document.querySelectorAll('[role=treeitem]')].find(
       node => node.dataset.path?.endsWith('/中文 笔记/one')));
     const root = first.dataset.path.slice(0, -'/one'.length);
-    window.__inkoraNativeMenu('edit.findInFolder');
+    window.ipc.postMessage('smoke-menu:edit.findInFolder');
     const input = await wait(() => document.querySelector('.search-panel input'));
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'fixture-token');
     input.dispatchEvent(new Event('input',{bubbles:true}));

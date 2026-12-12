@@ -17,8 +17,8 @@ use windows::{
             HiDpi::GetDpiForWindow,
             Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::{
-                GetClientRect, IsIconic, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE,
+                GetClientRect, GetMenu, IsIconic, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE,
             },
         },
     },
@@ -35,6 +35,11 @@ unsafe extern "system" fn frame_proc(
     _: usize,
 ) -> LRESULT {
     unsafe {
+        // A real Win32 menu lives in the non-client frame. Never cover
+        // its caption or hit targets with the WebView.
+        if !GetMenu(hwnd).is_invalid() {
+            return DefSubclassProc(hwnd, message, wp, lp);
+        }
         if message == WM_NCCALCSIZE && lp.0 != 0 {
             // Both RECT and NCCALCSIZE_PARAMS start with the proposed window rect.
             // Preserve the default resize margins, including maximized overscan.
@@ -76,6 +81,16 @@ pub fn layout(
     let inset;
     unsafe {
         if IsIconic(hwnd).as_bool() {
+            return Ok(());
+        }
+        if !GetMenu(hwnd).is_invalid() {
+            DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default())?;
+            if SetWindowRgn(view.hwnd(), None, true) == 0 {
+                return Err(Error::from_thread().into());
+            }
+            view.evaluate_script(
+                "document.documentElement?.style.setProperty('--caption-inset', '8px')",
+            )?;
             return Ok(());
         }
         let scale = f64::from(GetDpiForWindow(hwnd).max(1)) / 96.0;

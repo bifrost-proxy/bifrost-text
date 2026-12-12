@@ -35,27 +35,47 @@ struct Envelope {
     raw: String,
 }
 
-#[cfg(windows)]
-pub fn window_request(source: &str, body: &str) -> Option<serde_json::Map<String, Value>> {
-    if source != ENTRY || body.len() > MAX_MESSAGE {
-        return None;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Pick {
+    Folder,
+    Open,
+    Save,
+}
+
+pub fn select(
+    core: &mut Core,
+    mode: Pick,
+    args: &[Value],
+    choose: impl FnOnce(Pick) -> Result<Vec<std::path::PathBuf>, &'static str>,
+) -> Result<Value, &'static str> {
+    if mode == Pick::Folder && !args.is_empty() {
+        return Err("文件夹选择不接受参数");
     }
-    let Envelope { id, raw } = serde_json::from_str(body).ok()?;
-    if !(1..=9_007_199_254_740_991).contains(&id) {
-        return None;
+    // Ignore renderer options (e.g. a suggested filename). No path is
+    // available to the picker unless it came from the user's dialog.
+    if args.len() > 1 {
+        return Err("选择参数无效");
     }
-    let mut request = serde_json::from_str::<Value>(&raw).ok()?;
-    if request["channel"] != "window:set" || request["args"].as_array()?.len() != 1 {
-        return None;
+    let paths = choose(mode)?;
+    if paths.len() > if mode == Pick::Open { 24 } else { 1 } {
+        return Err("选择的文档过多");
     }
-    request["args"][0].take().as_object().cloned()
+    match (mode, paths.first()) {
+        (Pick::Open, _) => paths
+            .iter()
+            .map(|path| core.grant_local_file(path, true, false).map(Value::String))
+            .collect::<Result<Vec<Value>, _>>()
+            .map(Value::Array),
+        (_, None) => Ok(Value::Null),
+        (Pick::Folder, Some(path)) => core.grant_folder(path).map(Value::String),
+        (Pick::Save, Some(path)) => core.grant_local_file(path, true, true).map(Value::String),
+    }
 }
 
 pub fn response(
-    core: &mut Core,
     source: &str,
     body: &str,
-    pick_folder: impl FnOnce() -> Result<Option<std::path::PathBuf>, &'static str>,
+    dispatch: impl FnOnce(&Value, &str, &[Value]) -> Result<Value, &'static str>,
 ) -> Option<String> {
     if source != ENTRY || body.len() > MAX_MESSAGE {
         return None;
@@ -67,19 +87,12 @@ pub fn response(
     let result = serde_json::from_str::<Value>(&raw)
         .map_err(|_| "Invalid native request")
         .and_then(|request| {
-            if request["channel"] == "dialog:openFolder" {
-                if request["args"]
-                    .as_array()
-                    .is_none_or(|args| !args.is_empty())
-                {
-                    return Err("文件夹选择不接受参数");
-                }
-                return match pick_folder()? {
-                    Some(folder) => core.grant_folder(&folder).map(Value::String),
-                    None => Ok(Value::Null),
-                };
-            }
-            core.call(&request)
+            let channel = request["channel"].as_str().ok_or("缺少命令")?;
+            let args = request["args"]
+                .as_array()
+                .filter(|a| a.len() <= 8)
+                .ok_or("参数无效")?;
+            dispatch(&request, channel, args)
         });
     let payload = match result {
         Ok(value) => json!({"ok":true, "value":value}),

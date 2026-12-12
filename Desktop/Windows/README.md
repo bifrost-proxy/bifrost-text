@@ -1,9 +1,15 @@
 # Windows offline preview
 
 This is a **private diagnostic host**, not a Windows release. It requires
-reviewed web assets in CI. The preview can edit synthetic documents
-in the shared Rust core. It can browse/search folders explicitly selected with
-the native picker, but cannot write their files.
+reviewed web assets in CI. The preview edits synthetic documents and
+Markdown/text files explicitly granted by the native Open / Save As dialogs.
+Folder browsing and search stay read-only. The native Recent submenu only
+lists files from this session, not paths supplied by the renderer.
+
+The Win32 menu is built from the local editor catalog. Unsupported commands
+remain disabled. Renderer shortcuts are displayed as hints; they are not
+registered again as system hotkeys. When the menu is active, the standard
+Windows caption sits above the WebView to keep native hit targets accessible.
 
 ## Verify
 
@@ -33,6 +39,10 @@ Markdown files. It uses generated LF and CRLF bytes and verifies read-only
 behavior plus exact preservation on disk. The diagnostic uses a synthetic
 folder provider in place of a real picker; manually verify picking a local
 folder, navigating to a different folder, and canceling the selection.
+The smoke commands for Save, Open Folder and Find in Folder traverse the
+installed menu via WM_COMMAND. Real pointer/keyboard navigation, clipboard
+roles, close/cancel, DPI changes, and the system file dialogs still need a
+manual Windows pass.
 A failed report, premature close,
 or timeout fails the test. The command records package SHA-256, architecture,
 and GITHUB_SHA when available. No release ZIP is retained. The compiled private
