@@ -11,7 +11,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    window::WindowBuilder,
+    window::{Fullscreen, WindowBuilder},
 };
 use wry::{
     NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows,
@@ -150,6 +150,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let deadline = profile
         .smoke
         .map(|_| Instant::now() + Duration::from_secs(45));
+    let mut fullscreen = false;
     events.run(move |event, _, flow| {
         let _keep_alive = (&window, &context);
         *flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
@@ -169,6 +170,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
+                let actual_fullscreen = window.fullscreen().is_some();
+                if actual_fullscreen != fullscreen {
+                    fullscreen = actual_fullscreen;
+                    let _ = view.evaluate_script(&format!(
+                        "window.__inkoraNativeEvent?.('window:fullscreen',{fullscreen})"
+                    ));
+                }
                 if let Err(error) = crate::titlebar::layout(&window, &view) {
                     eprintln!("Cannot update native caption layout: {error}");
                 }
@@ -195,6 +203,32 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     *flow = ControlFlow::ExitWithCode(if ok { 0 } else { 3 });
                     return;
+                }
+                if let Some(update) = bridge::window_request(ENTRY, &message) {
+                    if let Some(title) = update
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|t| t.chars().take(1025).count() <= 1024)
+                    {
+                        window.set_title(title);
+                    }
+                    if let Some(zoom) = update
+                        .get("zoom")
+                        .and_then(Value::as_f64)
+                        .filter(|z| (0.5..=2.5).contains(z))
+                    {
+                        let _ = view.zoom(zoom);
+                    }
+                    if let Some(top) = update.get("alwaysOnTop").and_then(Value::as_bool) {
+                        window.set_always_on_top(top);
+                    }
+                    if let Some(wanted) = update.get("fullscreen").and_then(Value::as_bool) {
+                        if wanted != window.fullscreen().is_some() {
+                            window.set_fullscreen(
+                                wanted.then(|| Fullscreen::Borderless(window.current_monitor())),
+                            );
+                        }
+                    }
                 }
                 if let Some(script) =
                     bridge::response(&mut core, ENTRY, &message, || match profile.smoke {

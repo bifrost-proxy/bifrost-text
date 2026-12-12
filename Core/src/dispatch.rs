@@ -153,9 +153,11 @@ impl Core {
             "draft:list" => Ok(w.recovery.drafts()),
             "history:list" => w.recovery.snapshots(first),
             "history:read" => w.recovery.read_snapshot(first, second),
-            "themes:list" | "theme:list" | "links:docs" | "links:backlinks" | "fs:articles" => {
-                Ok(json!([]))
-            }
+            "themes:list" | "theme:list" if args.is_empty() => self.storage.as_ref().map_or_else(
+                || Ok(json!([])),
+                |storage| crate::folders::installed_themes(storage.root()),
+            ),
+            "links:docs" | "links:backlinks" | "fs:articles" => Ok(json!([])),
             "dialog:openFolder"
             | "menu:data"
             | "menu:update"

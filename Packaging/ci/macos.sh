@@ -15,3 +15,5 @@ codesign --verify --strict "$unpacked"
 lipo "$unpacked/Contents/MacOS/InkoraPreview" -verify_arch arm64
 python3 Tests/editor-roundtrip.py "$unpacked"
 python3 Tests/folder-roundtrip.py "$unpacked"
+
+python3 Tests/menu-roundtrip.py "$unpacked"

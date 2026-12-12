@@ -14,7 +14,7 @@
       "saveRecent": false
     },
     "appearance": {
-      "themeMode": "light",
+      "themeMode": "system",
       "lightTheme": "xuan",
       "darkTheme": "mo",
       "fontSize": 16,

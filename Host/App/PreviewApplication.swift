@@ -58,7 +58,11 @@ final class EditorWindow: NSWindow {
     }
 }
 
-final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSWindowDelegate {
+    private lazy var menus = DesktopMenu(installGlobally: !snapshotOnly) { [weak self] in self?.sendMenu($0,$1) }
+    private enum CloseAction { case closeWindow, quit }
+    private var closePending: CloseAction?
+    private var fullscreenTarget: Bool?
     var window: NSWindow!
     var web: WKWebView!
     var scheme: LocalAssets!
@@ -72,6 +76,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+        if snapshotOnly, #available(macOS 14.0, *) { cfg.preferences.inactiveSchedulingPolicy = .none }
         let args = CommandLine.arguments
         let explicitWorkspace = args.firstIndex(of: "--workspace").flatMap { $0+1 < args.count ? URL(fileURLWithPath: args[$0+1], isDirectory: true) : nil }
         let isolatedWorkspace = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -89,6 +94,17 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             do { RuntimeEvidence.selectedFolder = try bridge.grantFolder(URL(fileURLWithPath: args[i+1])) }
             catch { previewFail("Test folder grant failed: \(error.localizedDescription)") }
         }
+        bridge.desktopClose = { [weak self] confirmed in self?.finishClose(confirmed) }
+        bridge.desktopThemeList = { [weak self] value in self?.menus.updateCustomThemes(value) }
+        bridge.desktopMenu = { [weak self] channel, value in
+            guard let self else { return false }
+            if channel == "menu:data" { return self.menus.accept(value) }
+            if let update=value as? [String:Any] {
+                if channel == "menu:update" { self.menus.update(update); return true }
+                if channel == "window:set" { self.setEditorWindow(update); return true }
+            }
+            return false
+        }
         cfg.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "inkoraCore")
         scheme = LocalAssets(root.appendingPathComponent("Web"))
         cfg.setURLSchemeHandler(scheme, forURLScheme: OfflinePolicy.scheme)
@@ -99,8 +115,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
                 self.web.navigationDelegate=self
                 self.window = EditorWindow(editor: self.web)
                 self.window.center()
+                self.window.delegate = self
+                _ = self.menus
                 if !self.snapshotOnly {
-                    self.installMenu()
                     self.window.makeKeyAndOrderFront(nil)
                     NSApp.activate(ignoringOtherApps:true)
                 }
@@ -108,36 +125,56 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             }
         }
     }
-    private func installMenu() {
-        let bar = NSMenu()
-        let appItem = NSMenuItem()
-        appItem.submenu = NSMenu(title: "Bdoc")
-        appItem.submenu?.addItem(withTitle:"退出 Bdoc",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-        bar.addItem(appItem)
-        let file = NSMenuItem()
-        file.submenu = NSMenu(title:"文件")
-        for (title, action, key, modifiers) in [
-            ("打开…", #selector(openFile), "o", NSEvent.ModifierFlags.command),
-            ("打开文件夹…", #selector(openFolder), "o", [.command,.shift]),
-            ("在文件夹中搜索", #selector(searchFolder), "f", [.command,.shift]),
-            ("保存", #selector(saveFile), "s", .command),
-            ("另存为…", #selector(saveFileAs), "S", [.command,.shift])
-        ] {
-            let item=NSMenuItem(title:title,action:action,keyEquivalent:key.lowercased())
-            item.keyEquivalentModifierMask=modifiers
-            item.target=self
-            file.submenu?.addItem(item)
-        }
-        bar.addItem(file)
-        NSApp.mainMenu=bar
+    private func sendMenu(_ command: String, _ argument: String?) {
+        web?.callAsyncJavaScript("return window.__inkoraNativeMenu?.(command, arg)",
+                                arguments:["command":command,"arg":argument as Any? ?? NSNull()],
+                                in:nil,in:.page) { _ in }
     }
-    @objc private func openFile(){ sendMenu("file.open") }
-    @objc private func openFolder(){ sendMenu("file.openFolder") }
-    @objc private func searchFolder(){ sendMenu("edit.findInFolder") }
-    @objc private func saveFile(){ sendMenu("file.save") }
-    @objc private func saveFileAs(){ sendMenu("file.saveAs") }
-    private func sendMenu(_ command: String) {
-        web?.callAsyncJavaScript("return window.__inkoraNativeMenu?.(command)", arguments:["command":command], in:nil, in:.page) { _ in }
+    private func setEditorWindow(_ values: [String:Any]) {
+        guard let window, let web else { return }
+        if let title=values["title"] as? String, title.count <= 1024 { window.title=title }
+        if let edited=values["edited"] as? Bool { window.isDocumentEdited=edited }
+        if let zoom=values["zoom"] as? Double, (0.5...2.5).contains(zoom) { web.pageZoom=zoom }
+        if let top=values["alwaysOnTop"] as? Bool { window.level=top ? .floating:.normal }
+        if let fullscreen=values["fullscreen"] as? Bool, !snapshotOnly,
+           fullscreenTarget == nil, fullscreen != window.styleMask.contains(.fullScreen) {
+            fullscreenTarget=fullscreen
+            window.toggleFullScreen(nil)
+        }
+    }
+    private func relayFullscreen(_ value: Bool) {
+        fullscreenTarget=nil
+        web?.callAsyncJavaScript("return window.__inkoraNativeEvent?.('window:fullscreen', state)",
+                                arguments:["state":value],in:nil,in:.page) { _ in }
+    }
+    func windowDidEnterFullScreen(_ notification: Notification) { relayFullscreen(true) }
+    func windowDidExitFullScreen(_ notification: Notification) { relayFullscreen(false) }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { relayFullscreen(false) }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { relayFullscreen(true) }
+    private func requestClose(_ intent:CloseAction) {
+        closePending=intent
+        web?.callAsyncJavaScript("return window.__inkoraNativeEvent?.('app:request-close') === true",arguments:[:],in:nil,in:.page) { [weak self] result in
+            guard case .success(let value)=result, (value as? Bool)==true else { self?.finishClose(false); return }
+        }
+    }
+    private func finishClose(_ confirmed:Bool) {
+        guard let choice=closePending else { return }
+        closePending=nil
+        switch choice {
+        case .closeWindow: if confirmed { window.close() }
+        case .quit: NSApp.reply(toApplicationShouldTerminate:confirmed)
+        }
+    }
+    func windowShouldClose(_ sender:NSWindow) -> Bool {
+        if snapshotOnly { return true }
+        if closePending == nil { requestClose(.closeWindow) }
+        return false
+    }
+    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
+        if snapshotOnly || window?.isVisible != true { return .terminateNow }
+        guard closePending == nil else { return .terminateCancel }
+        requestClose(.quit)
+        return .terminateLater
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
     func webView(_ w:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
@@ -145,6 +182,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation:WKNavigation!,withError error:Error) { previewFail(String(describing:error)) }
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
+        if snapshotOnly && CommandLine.arguments.contains("--verify-desktop-menu") {
+            DesktopMenuEvidence.verify(web, window:window, menu:menus.menu)
+            return
+        }
         RuntimeEvidence.verify(web, snapshotPath: snapshotPath, exitAfterSnapshot: snapshotOnly)
     }
 }

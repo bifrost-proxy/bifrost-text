@@ -1,9 +1,14 @@
+import AppKit
 import Foundation
 import WebKit
 
 /// Owns one Rust session. The WebKit callback and all core accesses are on the UI thread.
 final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let picker = NativeFilePicker()
+    private let workspace: URL?
+    var desktopClose: ((Bool) -> Void)?
+    var desktopThemeList: ((Any) -> Void)?
+    var desktopMenu: ((String, Any) -> Bool)?
     private let handle: UnsafeMutableRawPointer
     private static let limit = 8 * 1024 * 1024
 
@@ -16,6 +21,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                   inkora_core_new(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
               }) else { return nil }
         self.handle = core
+        self.workspace = workspace?.resolvingSymlinksInPath()
     }
 
     deinit { inkora_core_free(handle) }
@@ -75,6 +81,62 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
            let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let channel = request["channel"] as? String {
             switch channel {
+            case "window:close-confirmed", "window:close-cancelled":
+                guard (request["args"] as? [Any])?.isEmpty == true else {
+                    replyHandler(nil,"无效的关闭参数"); return
+                }
+                respond(NSNull(),replyHandler)
+                desktopClose?(channel == "window:close-confirmed")
+                return
+            case "dialog:message":
+                guard let args=request["args"] as? [[String:Any]], args.count==1,
+                      let buttons=args[0]["buttons"] as? [String], buttons.count==3,
+                      buttons.allSatisfy({ !$0.isEmpty && $0.count<=80 }),
+                      let prompt=args[0]["message"] as? String, prompt.count<=512 else {
+                    replyHandler(nil,"无效的本地对话框参数"); return
+                }
+                guard !CommandLine.arguments.contains("--snapshot-only"), let window=message.webView?.window, window.attachedSheet == nil else {
+                    self.respond(2,replyHandler)
+                    return
+                }
+                let alert=NSAlert()
+                alert.messageText=prompt
+                alert.informativeText=String((args[0]["detail"] as? String ?? "").prefix(1024))
+                for title in buttons { alert.addButton(withTitle:title) }
+                alert.buttons[2].keyEquivalent="\u{1b}"
+                alert.beginSheetModal(for:window) { code in
+                    let offset=code.rawValue-NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                    self.respond((0...2).contains(offset) ? offset:2,replyHandler)
+                }
+                return
+            case "menu:data", "menu:update", "window:set":
+                guard let args=request["args"] as? [Any], args.count == 1,
+                      desktopMenu?(channel,args[0]) == true else {
+                    replyHandler(nil,"无效的本地菜单或窗口参数")
+                    return
+                }
+                respond(NSNull(),replyHandler)
+                return
+            case "shell:openPath" where (request["args"] as? [String]) == ["/preview/themes"]:
+                guard let workspace, !CommandLine.arguments.contains("--snapshot-only") else {
+                    replyHandler(nil, "当前测试模式不打开主题目录"); return
+                }
+                let directory=workspace.appendingPathComponent("themes",isDirectory:true)
+                do {
+                    try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                } catch let error as NSError {
+                    guard error.domain==NSCocoaErrorDomain, error.code==NSFileWriteFileExistsError else {
+                        replyHandler(nil,"无法创建主题目录"); return
+                    }
+                }
+                guard let values=try? directory.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),
+                      values.isDirectory==true,values.isSymbolicLink != true,
+                      directory.resolvingSymlinksInPath().deletingLastPathComponent().path==workspace.path,
+                      NSWorkspace.shared.open(directory) else {
+                    replyHandler(nil,"主题目录不可用"); return
+                }
+                respond(NSNull(),replyHandler)
+                return
             case "window:startDrag", "window:titlebarDoubleClick":
                 guard let window = message.webView?.window as? EditorWindow else {
                     replyHandler(nil, "窗口不可用"); return
@@ -116,6 +178,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             inkora_core_call(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
         }) else { replyHandler(nil, "内核无法处理此请求"); return }
         defer { inkora_response_free(output) }
-        replyHandler(String(cString: output), nil)
+        let response=String(cString:output)
+        if let request=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any], request["channel"] as? String=="themes:list",
+           let decoded=(try? JSONSerialization.jsonObject(with:Data(response.utf8))) as? [String:Any], let list=decoded["value"] {
+            desktopThemeList?(list)
+        }
+        replyHandler(response, nil)
     }
 }

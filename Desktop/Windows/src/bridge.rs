@@ -35,6 +35,22 @@ struct Envelope {
     raw: String,
 }
 
+#[cfg(windows)]
+pub fn window_request(source: &str, body: &str) -> Option<serde_json::Map<String, Value>> {
+    if source != ENTRY || body.len() > MAX_MESSAGE {
+        return None;
+    }
+    let Envelope { id, raw } = serde_json::from_str(body).ok()?;
+    if !(1..=9_007_199_254_740_991).contains(&id) {
+        return None;
+    }
+    let mut request = serde_json::from_str::<Value>(&raw).ok()?;
+    if request["channel"] != "window:set" || request["args"].as_array()?.len() != 1 {
+        return None;
+    }
+    request["args"][0].take().as_object().cloned()
+}
+
 pub fn response(
     core: &mut Core,
     source: &str,

@@ -383,3 +383,41 @@ fn windows_grants_only_selected_local_roots_and_rejects_linked_files() {
     // The source with a second hard link is also hidden.
     assert!(call(&mut c, "fs:read", json!([format!("{b}/same.md")])).is_err());
 }
+
+#[test]
+fn custom_css_themes_are_bounded_local_and_stable() {
+    let root = Temp::new();
+    let mut c = root.open().unwrap();
+    assert_eq!(call(&mut c, "themes:list", json!([])).unwrap(), json!([]));
+    let themes = root.0.join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(themes.join("细节-dark.css"), b":root { --paper: #172839 }").unwrap();
+    std::fs::write(themes.join("too-big.css"), vec![b'x'; 65537]).unwrap();
+    std::fs::write(themes.join("unrelated.md"), b"not css").unwrap();
+    #[cfg(unix)]
+    {
+        let outside = Temp::new();
+        let private = outside.0.join("private.css");
+        std::fs::write(&private, b"private").unwrap();
+        std::os::unix::fs::symlink(&private, themes.join("shortcut.css")).unwrap();
+        assert_eq!(
+            call(&mut c, "themes:list", json!([]))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let original = call(&mut c, "themes:list", json!([])).unwrap();
+    assert_eq!(original.as_array().unwrap().len(), 1);
+    assert_eq!(original[0]["name"], "细节-dark");
+    assert_eq!(original[0]["kind"], "dark");
+    assert!(original[0]["id"].as_str().unwrap().starts_with("custom-"));
+    assert!(call(&mut c, "themes:list", json!(["/outside"])).is_err());
+    drop(c);
+    assert_eq!(
+        call(&mut root.open().unwrap(), "themes:list", json!([])).unwrap(),
+        original
+    );
+}

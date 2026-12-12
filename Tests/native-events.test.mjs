@@ -13,3 +13,25 @@ test('only built-in file menu commands dispatch to the recovered UI',()=>{
   events.command('file.saveAs');
   assert.equal(received.length,2);
 });
+test('catalog options dispatch safely and preserve the native event namespace',()=>{
+  const events=createHostEvents(), payloads=[];
+  events.listen({event:'inkora',handler:events.register(x=>payloads.push(x.payload))});
+  assert.equal(events.command('view.split'),false);
+  events.catalog({
+    commands:[{id:'view.split'},{id:'update:install'},{id:'file.encoding:utf-8'}],
+    themes:[{id:'dusk'}],codeThemes:[{id:''},{id:'solarized'}]
+  });
+  events.customThemes([{id:'custom-0123456789abcdef'},{id:'fake'}]);
+  assert.equal(events.command('view.split'),true);
+  assert.equal(events.command('update:install'),false);
+  assert.equal(events.command('file.encoding:utf-8'),true);
+  assert.equal(events.command('theme.set','dusk'),true);
+  assert.equal(events.command('theme.set','custom-0123456789abcdef'),true);
+  assert.equal(events.command('theme.set','fake'),false);
+  assert.equal(events.command('codeTheme.set',''),true);
+  assert.equal(events.event('unknown',true),false);
+  assert.equal(events.event('window:fullscreen',true),true);
+  assert.deepEqual(payloads.map(x=>x.args),[
+    ['view.split'],['file.encoding:utf-8'],['theme.set','dusk'],['theme.set','custom-0123456789abcdef'],['codeTheme.set',''],[true]
+  ]);
+});
