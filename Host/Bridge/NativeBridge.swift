@@ -75,6 +75,17 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
            let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let channel = request["channel"] as? String {
             switch channel {
+            case "window:startDrag", "window:titlebarDoubleClick":
+                guard let window = message.webView?.window as? EditorWindow else {
+                    replyHandler(nil, "窗口不可用"); return
+                }
+                if channel == "window:startDrag" {
+                    window.beginTitlebarDrag()
+                } else {
+                    window.doubleClickTitlebar()
+                }
+                respond(NSNull(), replyHandler)
+                return
             case "dialog:openFiles" where !CommandLine.arguments.contains("--snapshot-only"):
                 picker.chooseOpen { urls in
                     do { self.respond(try urls.map { try self.grant($0, mayCreate: false) }, replyHandler) }

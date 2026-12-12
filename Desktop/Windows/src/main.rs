@@ -6,6 +6,8 @@ mod host;
 mod picker;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod titlebar;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

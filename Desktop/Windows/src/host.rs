@@ -96,7 +96,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = WindowBuilder::new()
         .with_title("Bifrost Text · 离线预览")
         .with_inner_size(LogicalSize::new(1180.0, 780.0))
+        .with_min_inner_size(LogicalSize::new(680.0, 360.0))
+        .with_visible(false)
         .build(&events)?;
+    crate::titlebar::install(&window)?;
     let navigated = Cell::new(false);
     let mut builder = WebViewBuilder::new_with_web_context(&mut context)
         // Override Wry's default browser flags: don't disable SmartScreen.
@@ -128,6 +131,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .expect("constant response headers")
         })
         .with_initialization_script_for_main_only(include_str!("transport.js"), true)
+        .with_initialization_script_for_main_only(include_str!("titlebar.js"), true)
         .with_ipc_handler(move |req| {
             if req.uri() == ENTRY && req.body().len() <= MAX_MESSAGE {
                 let _ = proxy.send_event(req.into_body());
@@ -141,6 +145,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         builder = builder.with_initialization_script_for_main_only(smoke, true);
     }
     let view = builder.with_url(PROTOCOL_ENTRY).build(&window)?;
+    crate::titlebar::layout(&window, &view)?;
+    window.set_visible(true);
     let deadline = profile
         .smoke
         .map(|_| Instant::now() + Duration::from_secs(45));
@@ -158,6 +164,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } => {
                 *flow = ControlFlow::ExitWithCode(if deadline.is_some() { 2 } else { 0 });
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                if let Err(error) = crate::titlebar::layout(&window, &view) {
+                    eprintln!("Cannot update native caption layout: {error}");
+                }
             }
             Event::UserEvent(message) => {
                 if let Some(mode) = profile.smoke

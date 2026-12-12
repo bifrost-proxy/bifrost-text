@@ -1,6 +1,63 @@
 import AppKit
 import WebKit
 
+final class EditorWindow: NSWindow {
+    private var mouseDownEvent: NSEvent?
+    private var dragAnchor: NSPoint?
+
+    init(editor: WKWebView) {
+        super.init(contentRect: editor.frame,
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                   backing: .buffered, defer: false)
+        title = "bifrost-text · Offline"
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .none
+        tabbingMode = .disallowed
+        // Let AppKit position its traffic lights alongside the editor's tab strip.
+        toolbarStyle = .unifiedCompact
+        toolbar = NSToolbar(identifier: "Editor")
+        contentView = editor
+    }
+
+    // WebKit identifies draggable space asynchronously. AppKit needs the original press.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            mouseDownEvent = event
+            dragAnchor = nil
+        } else if event.type == .leftMouseUp {
+            mouseDownEvent = nil
+            dragAnchor = nil
+        } else if event.type == .leftMouseDragged, let anchor = dragAnchor {
+            let point = convertPoint(toScreen: event.locationInWindow)
+            setFrameOrigin(NSPoint(x: point.x - anchor.x, y: point.y - anchor.y))
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    func beginTitlebarDrag() {
+        guard let event = mouseDownEvent, event.clickCount == 1,
+              !styleMask.contains(.fullScreen) else { return }
+        mouseDownEvent = nil
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            performDrag(with: event)
+        } else {
+            // Remote input can deliver a drag to the window without a global button press.
+            dragAnchor = event.locationInWindow
+        }
+    }
+
+    func doubleClickTitlebar() {
+        guard !styleMask.contains(.fullScreen) else { return }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": performMiniaturize(nil)
+        case "None": break
+        default: performZoom(nil)
+        }
+    }
+}
+
 final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var window: NSWindow!
     var web: WKWebView!
@@ -40,9 +97,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
                 if let error { previewFail(error) }
                 self.web=WKWebView(frame:NSRect(x:0,y:0,width:1120,height:760),configuration:cfg)
                 self.web.navigationDelegate=self
-                self.window=NSWindow(contentRect:self.web.frame,styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-                self.window.title = "bifrost-text · Offline"
-                self.window.contentView=self.web
+                self.window = EditorWindow(editor: self.web)
                 self.window.center()
                 if !self.snapshotOnly {
                     self.installMenu()
