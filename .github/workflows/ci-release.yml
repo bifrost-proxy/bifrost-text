@@ -62,18 +62,7 @@ jobs:
       - name: Compile Windows host (synthetic assets, no package)
         if: runner.os == 'Windows' && vars.BIFROST_TEXT_CI_ASSETS != '1'
         shell: bash
-        run: |
-          set -euo pipefail
-          web="$(mktemp -d)"
-          mkdir -p "$web/bridge/Adapter"
-          printf '<!doctype html><title>Synthetic build fixture only</title>\n' > "$web/index.html"
-          printf '// Synthetic build fixture only.\n' > "$web/bridge/startup.mjs"
-          cp Bridge/Adapter/*.mjs "$web/bridge/Adapter/"
-          BIFROST_TEXT_WINDOWS_WEB="$(cygpath -w "$web")"
-          export BIFROST_TEXT_WINDOWS_WEB
-          cargo test --locked --manifest-path Desktop/Windows/Cargo.toml --target x86_64-pc-windows-msvc
-          cargo build --release --locked --manifest-path Desktop/Windows/Cargo.toml --target x86_64-pc-windows-msvc
-          node --test Desktop/Windows/tests/transport.test.mjs
+        run: bash Packaging/ci/source-windows.sh
       - name: Explicitly block unreviewed release tags
         if: github.ref_type == 'tag' && vars.BIFROST_TEXT_CI_ASSETS != '1'
         shell: bash
