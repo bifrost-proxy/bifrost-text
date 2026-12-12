@@ -307,10 +307,39 @@ fn flatten<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
 // of symlinks, junctions, and non-regular files as the document folder browser.
 pub(crate) fn installed_themes(workspace: &Path) -> Result<Value, &'static str> {
     const MAX_THEME_BYTES: u64 = 64 * 1024;
-    let root = open_root(workspace)?;
     if !workspace.join("themes").exists() {
         return Ok(json!([]));
     }
+    // Storage canonicalization gives Windows a verbatim *disk* path. Only
+    // normalize our own canonical profile; never relax the native picker API.
+    #[cfg(windows)]
+    let drive_path = {
+        use std::path::{Component, PathBuf, Prefix};
+        let mut components = workspace.components();
+        match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => {
+                    let mut ordinary = PathBuf::from(format!("{}:\\", char::from(drive)));
+                    if components.next() != Some(Component::RootDir) {
+                        return Err("主题工作区路径无效");
+                    }
+                    for part in components {
+                        if !matches!(part, Component::Normal(_)) {
+                            return Err("主题工作区路径无效");
+                        }
+                        ordinary.push(part.as_os_str());
+                    }
+                    ordinary
+                }
+                Prefix::Disk(_) => workspace.to_path_buf(),
+                _ => return Err("主题工作区必须在本地磁盘"),
+            },
+            _ => return Err("主题工作区必须在本地磁盘"),
+        }
+    };
+    #[cfg(windows)]
+    let workspace = drive_path.as_path();
+    let root = open_root(workspace)?;
     let dir = open_child_dir(&root, "themes")?;
     let mut seen = 0;
     let mut entries = list(&dir, &mut seen, 512)?;
