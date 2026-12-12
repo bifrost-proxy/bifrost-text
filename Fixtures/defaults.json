@@ -1,0 +1,121 @@
+{
+  "settings": {
+    "revision": 1,
+    "general": {
+      "language": "zh",
+      "onLaunch": "restore",
+      "launchFolder": "",
+      "autoSave": false,
+      "autoSaveDelay": 1500,
+      "saveOnSwitch": false,
+      "recoverDrafts": true,
+      "keepHistory": true,
+      "historyLimit": 40,
+      "saveRecent": false
+    },
+    "appearance": {
+      "themeMode": "light",
+      "lightTheme": "xuan",
+      "darkTheme": "mo",
+      "fontSize": 16,
+      "lineHeight": 1.75,
+      "contentWidth": 780,
+      "bodyFont": "",
+      "codeFont": "",
+      "codeTheme": "",
+      "showStatusBar": true,
+      "showToolbar": false,
+      "outlineRail": true,
+      "tabPosition": "top",
+      "headingNumbering": false,
+      "customCss": "",
+      "sidebarWidth": 264
+    },
+    "editor": {
+      "indentSize": 2,
+      "autoPairBrackets": true,
+      "autoPairMarkdown": true,
+      "smartQuotes": false,
+      "smartDashes": false,
+      "spellCheck": false,
+      "typewriterCenter": true,
+      "codeLineNumbers": true,
+      "codeWrap": true,
+      "defaultCodeLang": "",
+      "rememberCodeLang": true,
+      "copyAsMarkdown": true,
+      "lineEnding": "lf",
+      "finalNewline": true,
+      "syntaxHints": true,
+      "emojiAutocomplete": true,
+      "slashMenu": true,
+      "bubbleMenu": true,
+      "indentFirstLine": false
+    },
+    "markdown": {
+      "strict": false,
+      "headingStyle": "atx",
+      "bulletMarker": "-",
+      "inlineMath": true,
+      "subscript": true,
+      "superscript": true,
+      "highlight": true,
+      "diagrams": true,
+      "emoji": true,
+      "autoLink": true,
+      "preserveLineBreaks": true,
+      "mathNumbering": false
+    },
+    "image": {
+      "insertAction": "copyAssets",
+      "customFolder": "./images",
+      "preferRelative": true,
+      "addDotSlash": false,
+      "autoEscape": true,
+      "uploadCommand": ""
+    },
+    "export": {
+      "pdfPageSize": "A4",
+      "pdfMargin": 18,
+      "pdfLandscape": false,
+      "pdfHeader": "",
+      "pdfFooter": "",
+      "pdfPageBreakH1": false,
+      "exportTheme": "current",
+      "htmlEmbedImages": false,
+      "imageScale": 2,
+      "pandocPath": "",
+      "afterExport": "reveal"
+    },
+    "files": {
+      "defaultExt": "md",
+      "filter": "markdown",
+      "glob": "**/*.{md,markdown,txt}",
+      "showHidden": false,
+      "sort": "natural",
+      "sortDir": "asc",
+      "foldersFirst": true
+    },
+    "writing": {
+      "dailyGoal": 0,
+      "readingSpeed": 300
+    },
+    "shortcuts": {}
+  },
+  "appState": {
+    "recentFiles": [],
+    "recentFolders": [],
+    "pinnedFolders": [],
+    "session": {
+      "folder": null,
+      "tabs": [],
+      "active": 0
+    },
+    "sidebar": {
+      "open": false,
+      "panel": "files",
+      "filesView": "tree"
+    },
+    "writingLog": {}
+  }
+}

@@ -1,0 +1,5 @@
+/build/
+/Core/target/
+/Desktop/Windows/target/
+__pycache__/
+.DS_Store

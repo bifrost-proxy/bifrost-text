@@ -1,0 +1,19 @@
+#[cfg(any(windows, test))]
+mod bridge;
+#[cfg(windows)]
+mod host;
+#[cfg(windows)]
+mod picker;
+#[cfg(test)]
+mod tests;
+
+#[cfg(windows)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    host::run()
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("This desktop host requires Windows and Microsoft Edge WebView2.");
+    std::process::exit(1)
+}
