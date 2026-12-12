@@ -7,6 +7,7 @@ import PDFKit
 enum ExportEvidence {
     static var directory: URL?
     static var printData: Data?
+    static var imageFormat: String?
 
     @MainActor static func verify(_ web: WKWebView, press: (String) throws -> Void) async throws {
         typealias Failure = DesktopMenuEvidence.Failure
@@ -18,6 +19,7 @@ enum ExportEvidence {
         defer {
             directory = nil
             printData = nil
+            imageFormat = nil
             try? FileManager.default.removeItem(at:dir)
         }
         func check(_ condition:Bool, _ name:String) throws {
@@ -64,6 +66,24 @@ enum ExportEvidence {
         }
         let repeated = try String(contentsOf:file("txt"),encoding:.utf8)
         try check(repeated == txt,"export again content")
+        try press("export.image")
+        try await wait("PNG") { FileManager.default.fileExists(atPath:file("png").path) }
+        guard let png=NSBitmapImageRep(data:try Data(contentsOf:file("png"))),png.pixelsWide>=960,png.pixelsHigh>=300 else {
+            throw Failure(detail:"Export PNG unreadable or clipped")
+        }
+        var colors=Set<String>()
+        for y in stride(from:0,to:png.pixelsHigh,by:max(1,png.pixelsHigh/110)) {
+            for x in stride(from:0,to:png.pixelsWide,by:max(1,png.pixelsWide/100)) {
+                if let color=png.colorAt(x:x,y:y),color.alphaComponent>0.1 {colors.insert(color.description)}
+            }
+        }
+        try check(colors.count>5,"PNG has meaningful rendered pixels")
+        imageFormat="jpg"
+        try press("export.image")
+        try await wait("JPEG") {FileManager.default.fileExists(atPath:file("jpg").path)}
+        let jpegBytes=try Data(contentsOf:file("jpg"))
+        try check(jpegBytes.starts(with:[0xff,0xd8,0xff]) && NSBitmapImageRep(data:jpegBytes)?.pixelsWide==png.pixelsWide,"JPEG format and dimensions")
+        imageFormat=nil
         try press("export.pdf")
         try await wait("PDF") { FileManager.default.fileExists(atPath:file("pdf").path) }
         guard let pdf = PDFDocument(url:file("pdf")), let first = pdf.page(at:0) else { throw Failure(detail:"Export PDF unreadable") }
@@ -102,6 +122,6 @@ enum ExportEvidence {
         try check(refused as? Bool == true && remaining == "changed","changed destination")
         let script = "<!doctype html>\n<html lang=\"en\">\n<head></head><body><script>unexpected()</script></body></html>"
         try check((try? ExportMarkup.secure(script,slidesAllowed:true)) == nil,"unrecognized script accepted")
-        print("MAC_EXPORT_OK HTML styled+plain slides TXT PDF pages=\(many.pageCount) print-to-PDF math-fonts isolated-grant repeat changed-destination")
+        print("MAC_EXPORT_OK HTML styled+plain slides TXT PNG JPEG PDF pages=\(many.pageCount) print-to-PDF math-fonts isolated-grant repeat changed-destination")
     }
 }

@@ -56,6 +56,7 @@ final class DocumentExport {
     private var last: Destination?
     private var choosing = false
     private var renderer: ExportRenderer?
+    private var imageRenderer: ExportImageRenderer?
     private let headless = CommandLine.arguments.contains("--snapshot-only")
     typealias Reply = (Any?,String?) -> Void
 
@@ -64,7 +65,7 @@ final class DocumentExport {
         let path = args.first as? String ?? ""
         let saving = channel == "dialog:save" && options?["title"] != nil
         let opening = ["shell:reveal","shell:openPath"].contains(channel) && path.hasPrefix("/export/")
-        guard saving || opening || ["export:text","export:pdf","export:print","export:katexCss"].contains(channel) else { return false }
+        guard saving || opening || ["export:text","export:pdf","export:print","export:image","export:katexCss"].contains(channel) else { return false }
         do {
             if opening {
                 guard args.count == 1, let last, path == last.token else { throw Failure.invalid }
@@ -78,19 +79,36 @@ final class DocumentExport {
                 guard args.isEmpty else { throw Failure.invalid }
                 reply(try ExportMarkup.mathCSS(),nil)
             } else {
-                guard !choosing, renderer == nil, let window, window.attachedSheet == nil else { throw Failure.unavailable }
+                guard !choosing, renderer == nil,imageRenderer == nil, let window, window.attachedSheet == nil else { throw Failure.unavailable }
                 if saving {
-                    guard args.count == 1, let filters = options?["filters"] as? [[String: Any]], filters.count == 1,
-                          let exts = filters.first?["extensions"] as? [String], exts.count == 1, let ext = exts.first,
-                          ["html","txt","pdf"].contains(ext), let name = options?["defaultPath"] as? String,
-                          (name as NSString).pathExtension.lowercased() == ext else { throw Failure.invalid }
-                    choose(window, name: (name as NSString).lastPathComponent, ext: ext, reply: reply)
+                    guard args.count == 1, let filters = options?["filters"] as? [[String: Any]],
+                          let name = options?["defaultPath"] as? String else {throw Failure.invalid}
+                    let ext=(name as NSString).pathExtension.lowercased()
+                    let groups=filters.compactMap{$0["extensions"] as? [String]}
+                    let image = ext=="png" && groups==[["png"],["jpg","jpeg"]]
+                    let standard = ["html","txt","pdf"].contains(ext) && groups==[[ext]]
+                    guard groups.count==filters.count, image || standard else {throw Failure.invalid}
+                    choose(window, name: (name as NSString).lastPathComponent, ext: ext,
+                           allowed:image ? ["png","jpg","jpeg"]:[ext], reply: reply)
                 } else if channel == "export:text" {
                     guard args.count == 2, let text = args[1] as? String,
                           let dest = destination(path), ["html","txt"].contains(dest.ext) else { throw Failure.invalid }
                     let value = dest.ext == "html" ? try ExportMarkup.secure(text, slidesAllowed: true) : text
                     try write(Data(value.utf8), to: dest)
                     reply(NSNull(),nil)
+                } else if channel == "export:image" {
+                    guard args.count==3,let html=args[0] as? String,let token=args[1] as? String,
+                          let dest=destination(token),["png","jpg","jpeg"].contains(dest.ext),
+                          let scale=args[2] as? Double,(0.5...3).contains(scale),
+                          !headless || ExportEvidence.directory != nil else {throw Failure.invalid}
+                    let checked=try ExportMarkup.secure(html,slidesAllowed:false)
+                    let job=ExportImageRenderer()
+                    imageRenderer=job
+                    job.start(checked,scale:scale,jpeg:dest.ext != "png") { result in
+                        self.imageRenderer=nil
+                        do { try self.write(try result.get(),to:dest); reply(NSNull(),nil) }
+                        catch {reply(nil,error.localizedDescription)}
+                    }
                 } else {
                     let printing = channel == "export:print"
                     let dest = (args.count == 3 ? args[1] as? String : nil).flatMap(destination)
@@ -124,24 +142,26 @@ final class DocumentExport {
         if pending?.token == dest.token { pending = nil }
         last = dest
     }
-    private func choose(_ window: NSWindow, name: String, ext: String, reply: @escaping Reply) {
+    private func choose(_ window: NSWindow, name: String, ext: String, allowed:[String], reply: @escaping Reply) {
         pending = nil
         let finish: (URL?) -> Void = { url in
             self.choosing = false
             guard let url else { reply(NSNull(),nil); return }
             do {
-                let dest = try Destination(url, allowed: [ext])
+                let dest = try Destination(url, allowed: allowed)
                 self.pending = dest
                 reply(dest.token,nil)
             } catch { reply(nil,error.localizedDescription) }
         }
         if headless {
-            finish(ExportEvidence.directory?.appendingPathComponent("fixture." + ext))
+            let chosen = (ext=="png" ? ExportEvidence.imageFormat : nil) ?? ext
+            finish(ExportEvidence.directory?.appendingPathComponent("fixture." + chosen))
             return
         }
-        guard let type = UTType(filenameExtension: ext) else { reply(nil,Failure.invalid.localizedDescription); return }
+        let types=allowed.compactMap {UTType(filenameExtension:$0)}
+        guard !types.isEmpty else { reply(nil,Failure.invalid.localizedDescription); return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [type]
+        panel.allowedContentTypes = types
         panel.allowsOtherFileTypes = false
         panel.nameFieldStringValue = name
         panel.title = "导出 " + ext.uppercased()
