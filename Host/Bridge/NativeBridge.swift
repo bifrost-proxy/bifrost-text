@@ -4,6 +4,7 @@ import WebKit
 
 /// Owns one Rust session. The WebKit callback and all core accesses are on the UI thread.
 final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
+    private let exports = DocumentExport()
     private let picker = NativeFilePicker()
     private let workspace: URL?
     private var localFiles: Set<String> = []
@@ -99,6 +100,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         if data.count <= Self.limit,
            let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let channel = request["channel"] as? String {
+            if let args = request["args"] as? [Any],
+               exports.handle(channel, args:args, window:message.webView?.window, reply:{ value,error in
+                   if let error { replyHandler(nil,error) }
+                   else { self.respond(value ?? NSNull(),replyHandler) }
+               }) { return }
             switch channel {
             case "window:new":
                 guard let args=request["args"] as? [[String:Any]], args.count==1,

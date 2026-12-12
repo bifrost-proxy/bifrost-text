@@ -36,9 +36,10 @@ import WebKit
                 try require(entry("app.preferences")?.keyEquivalent==",","missing preference shortcut")
                 try require(entry("app.preferences")?.keyEquivalentModifierMask == [.command],"wrong preference modifiers")
                 try require(entry("edit.findInFolder")?.keyEquivalentModifierMask == [.command,.shift],"wrong folder search shortcut")
-                for id in ["export.pdf","image.uploadAll","app.checkUpdates"] {
+                for id in ["image.uploadAll","app.checkUpdates"] {
                     try require(entry(id)?.isEnabled==false,"unimplemented entry should be disabled: "+id)
                 }
+                try await ExportEvidence.verify(web) { try press($0) }
                 let pageThemes=["xuan","snow","mist","lilac","rouge","celadon","letter","mo","sea","rime","dusk","pine","lacquer","lamplight"]
                 for id in pageThemes {
                     try press("theme.set",id)

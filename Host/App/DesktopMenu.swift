@@ -29,6 +29,7 @@ final class DesktopMenu: NSObject {
         "file.new","file.newWindow","file.newFromTemplate","file.open","file.openFolder","file.quickOpen","file.reopenClosed",
         "file.clearRecent","file.rename","file.reveal","file.copyPath","file.import","file.save","file.saveAs","file.saveAll","file.properties","file.history","file.closeTab",
         "edit.undo","edit.redo","edit.copyMarkdown","edit.copyHtml","edit.copyPlain","edit.copyRich","edit.pastePlain","link.copy","edit.selectWord","edit.selectLine","edit.selectScope","edit.selectBlock",
+        "file.print","export.pdf","export.html","export.htmlPlain","export.text","export.slides","export.again",
         "edit.addCaretAbove","edit.addCaretBelow","edit.deleteWord","edit.deleteLine","edit.deleteScope","edit.deleteBlock",
         "edit.moveUp","edit.moveDown","edit.jumpTop","edit.jumpSelection","edit.jumpBottom","edit.find","edit.findNext","edit.findPrev",
         "edit.replace","edit.findInFolder","edit.lineEnding.lf","edit.lineEnding.crlf","edit.pangu","edit.spellcheck",
