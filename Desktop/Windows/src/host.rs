@@ -88,6 +88,56 @@ fn seed_folder(path: &std::path::Path) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+type Resource = fn(&str, &str) -> Option<(&'static str, &'static [u8])>;
+
+fn local_webview(
+    context: &mut WebContext,
+    proxy: tao::event_loop::EventLoopProxy<HostEvent>,
+    resource: Resource,
+) -> WebViewBuilder<'_> {
+    let navigated = Cell::new(false);
+    WebViewBuilder::new_with_web_context(context)
+        // Override Wry's default browser flags: don't disable SmartScreen.
+        .with_additional_browser_args("")
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_browser_accelerator_keys(false)
+        .with_default_context_menus(false)
+        .with_browser_extensions_enabled(false)
+        .with_https_scheme(false)
+        .with_drag_drop_handler(|_| true)
+        .with_download_started_handler(|_, _| false)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_navigation_handler(move |url| url == ENTRY && !navigated.replace(true))
+        .with_custom_protocol("bifrost".into(), move |_, req| {
+            let (status, mime, bytes) =
+                match resource(req.method().as_str(), &req.uri().to_string()) {
+                    Some((mime, data)) => (200, mime, data),
+                    None => (404, "text/plain", &[][..]),
+                };
+            Response::builder()
+                .status(status)
+                .header("Content-Type", mime)
+                .header("Content-Security-Policy", CSP)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
+                .body(Cow::Borrowed(bytes))
+                .expect("constant response headers")
+        })
+        .with_initialization_script_for_main_only(include_str!("transport.js"), true)
+        .with_initialization_script_for_main_only(include_str!("titlebar.js"), true)
+        .with_ipc_handler(move |req| {
+            if req.uri() == ENTRY && req.body().len() <= MAX_MESSAGE {
+                let _ = proxy.send_event(HostEvent::Ipc(req.into_body()));
+            }
+        })
+}
+
+#[cfg(test)]
+#[path = "menu_smoke.rs"]
+mod menu_smoke;
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let profile = profile()?;
     let synthetic_folder = match profile.smoke {
@@ -107,43 +157,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::titlebar::install(&window)?;
     let mut menu = crate::native_menu::NativeMenu::install(&window, events.create_proxy())?;
     let mut close_pending = false;
-    let navigated = Cell::new(false);
-    let mut builder = WebViewBuilder::new_with_web_context(&mut context)
-        // Override Wry's default browser flags: don't disable SmartScreen.
-        .with_additional_browser_args("")
-        .with_incognito(true)
-        .with_devtools(false)
-        .with_browser_accelerator_keys(false)
-        .with_default_context_menus(false)
-        .with_browser_extensions_enabled(false)
-        .with_https_scheme(false)
-        .with_drag_drop_handler(|_| true)
-        .with_download_started_handler(|_, _| false)
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_permission_handler(|_| PermissionResponse::Deny)
-        .with_navigation_handler(move |url| url == ENTRY && !navigated.replace(true))
-        .with_custom_protocol("bifrost".into(), |_, req| {
-            let (status, mime, bytes) =
-                match bridge::resource(req.method().as_str(), &req.uri().to_string()) {
-                    Some((mime, data)) => (200, mime, data),
-                    None => (404, "text/plain", &[][..]),
-                };
-            Response::builder()
-                .status(status)
-                .header("Content-Type", mime)
-                .header("Content-Security-Policy", CSP)
-                .header("X-Content-Type-Options", "nosniff")
-                .header("Cache-Control", "no-store")
-                .body(Cow::Borrowed(bytes))
-                .expect("constant response headers")
-        })
-        .with_initialization_script_for_main_only(include_str!("transport.js"), true)
-        .with_initialization_script_for_main_only(include_str!("titlebar.js"), true)
-        .with_ipc_handler(move |req| {
-            if req.uri() == ENTRY && req.body().len() <= MAX_MESSAGE {
-                let _ = proxy.send_event(HostEvent::Ipc(req.into_body()));
-            }
-        });
+    let mut builder = local_webview(&mut context, proxy, bridge::resource);
     if let Some(mode) = profile.smoke {
         let smoke = match mode {
             Smoke::Editor { reopen } => format!("({})({reopen})", include_str!("smoke.js")),
