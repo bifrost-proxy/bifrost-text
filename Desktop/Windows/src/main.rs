@@ -1,5 +1,7 @@
 #[cfg(any(windows, test))]
 mod bridge;
+#[cfg(any(windows, test))]
+mod export;
 #[cfg(windows)]
 mod host;
 #[cfg(any(windows, test))]

@@ -11,6 +11,12 @@ remain disabled. Renderer shortcuts are displayed as hints; they are not
 registered again as system hotkeys. When the menu is active, the standard
 Windows caption sits above the WebView to keep native hit targets accessible.
 
+The export menu supports styled and unstyled HTML, self-contained slides,
+UTF-8 plain text, and Export Again in the same window. It asks for a separate
+save location, rejects changed destinations, and can show the result in
+Explorer. The application does not auto-launch exported HTML. PDF and
+Print are not implemented by this Windows host.
+
 ## Verify
 
 From the project root, run one of these commands:

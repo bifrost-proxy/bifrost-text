@@ -1,6 +1,6 @@
 // The renderer can ask for a dialog, but cannot supply its initial path,
 // its filters, or grant itself access by returning a filename.
-use crate::bridge::Pick;
+use crate::{bridge::Pick, export::Format};
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -108,6 +108,49 @@ pub fn choose(window: &Window, mode: Pick) -> Result<Vec<PathBuf>, &'static str>
     pick().map_err(|_| "无法在 Windows 中选择文档或文件夹（最多 24 个文件）")
 }
 
+pub fn export(window: &Window, kind: Format, name: &str) -> Result<Option<PathBuf>, &'static str> {
+    let choose = || -> windows::core::Result<Option<PathBuf>> {
+        let _apartment = Apartment::new()?;
+        unsafe {
+            let (title, label, spec, ext) = match kind {
+                Format::Html => (w!("导出 HTML"), w!("HTML 文件"), w!("*.html"), w!("html")),
+                Format::Text => (
+                    w!("导出 UTF-8 文本"),
+                    w!("文本文件"),
+                    w!("*.txt"),
+                    w!("txt"),
+                ),
+            };
+            let dialog: IFileDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(
+                (dialog.GetOptions()? & !FOS_ALLNONSTORAGEITEMS)
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_PATHMUSTEXIST
+                    | FOS_NODEREFERENCELINKS
+                    | FOS_OVERWRITEPROMPT
+                    | FOS_DONTADDTORECENT,
+            )?;
+            dialog.SetTitle(title)?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: label,
+                pszSpec: spec,
+            }])?;
+            dialog.SetDefaultExtension(ext)?;
+            let wide = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+            dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+            match dialog.Show(Some(HWND(window.hwnd() as _))) {
+                Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(None),
+                outcome => {
+                    outcome?;
+                    Ok(Some(path(&dialog.GetResult()?)?))
+                }
+            }
+        }
+    };
+    choose().map_err(|_| "无法打开导出位置选择器")
+}
+
 pub fn themes(workspace: &Path) -> Result<(), &'static str> {
     use std::os::windows::fs::MetadataExt;
     let fail = "主题目录不可用";
@@ -124,10 +167,15 @@ pub fn themes(workspace: &Path) -> Result<(), &'static str> {
     {
         return Err(fail);
     }
-    // Open only an existing local directory in Explorer. Never execute a
-    // renderer-provided path or construct a command-line string.
+    reveal(&folder)
+}
+
+// In-process allowlists validate the destination before calling Explorer.
+// The PIDL carries only the exact path; no shell command line is built.
+pub fn reveal(target: &Path) -> Result<(), &'static str> {
+    let fail = "无法在资源管理器中显示文件";
     let _apartment = Apartment::new().map_err(|_| fail)?;
-    let wide = std::os::windows::ffi::OsStrExt::encode_wide(folder.as_os_str())
+    let wide = std::os::windows::ffi::OsStrExt::encode_wide(target.as_os_str())
         .chain([0])
         .collect::<Vec<_>>();
     unsafe {

@@ -157,6 +157,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::titlebar::install(&window)?;
     let mut menu = crate::native_menu::NativeMenu::install(&window, events.create_proxy())?;
     let mut close_pending = false;
+    let mut exports = crate::export::Exports::default();
     let mut builder = local_webview(&mut context, proxy, bridge::resource);
     if let Some(mode) = profile.smoke {
         let smoke = match mode {
@@ -269,6 +270,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 let script = bridge::response(ENTRY, &message, |request, channel, args| {
+                    if let Some(export) = exports.dispatch(channel, args, |kind, name| {
+                        if profile.smoke.is_some() {
+                            Ok(None)
+                        } else {
+                            crate::picker::export(&window, kind, name)
+                        }
+                    }) {
+                        return export;
+                    }
                     let first = args.first().unwrap_or(&Value::Null);
                     match channel {
                         "menu:data" if args.len() == 1 => {
@@ -315,6 +325,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 && profile.smoke.is_none() =>
                         {
                             crate::picker::themes(&profile.path.join("state"))?;
+                        }
+                        "shell:reveal" | "shell:openPath"
+                            if first
+                                .as_str()
+                                .is_some_and(|path| path.starts_with("/export/"))
+                                && profile.smoke.is_none() =>
+                        {
+                            let target = exports.last(args)?;
+                            // Do not execute user-chosen HTML/default associations
+                            // automatically. Explicit Show uses Explorer selection.
+                            if channel == "shell:openPath" {
+                                return Err("请在资源管理器中打开已导出的文件");
+                            }
+                            crate::picker::reveal(target)?;
                         }
                         "dialog:openFiles" | "dialog:openFolder" | "dialog:save" => {
                             let mode = match channel {
