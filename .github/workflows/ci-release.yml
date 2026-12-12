@@ -1,0 +1,204 @@
+name: macOS and Windows CI / Tag Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native build and tests (${{ matrix.artifact }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            artifact: bifrost-text-macos-arm64
+          - os: windows-2025
+            artifact: bifrost-text-windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      BIFROST_TEXT_CI_ASSETS: ${{ vars.BIFROST_TEXT_CI_ASSETS || '0' }}
+      PYTHONUTF8: '1'
+      RUSTUP_TOOLCHAIN: '1.98.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        shell: bash
+        run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy
+      - name: Native Rust checks
+        shell: bash
+        run: |
+          cargo fmt --manifest-path Core/Cargo.toml -- --check
+          cargo test --locked --manifest-path Core/Cargo.toml
+          cargo clippy --locked --manifest-path Core/Cargo.toml --all-targets -- -D warnings
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Web adapter and Release guard tests
+        shell: bash
+        run: |
+          node --test Tests/native-events.test.mjs
+          python -m unittest discover -s Tests -p 'test_release_assets.py'
+          python -m unittest discover -s Packaging/review -p 'test_web_staging.py'
+      - name: Compile macOS host (source-only check)
+        if: runner.os == 'macOS' && vars.BIFROST_TEXT_CI_ASSETS != '1'
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path Core/Cargo.toml
+          swiftc -O -framework AppKit -framework WebKit -framework Security -framework SystemConfiguration \
+            -import-objc-header Host/Bridge/InkoraCore.h \
+            Host/main.swift Host/App/*.swift Host/Web/*.swift Host/Bridge/*.swift Host/Diagnostics/*.swift \
+            Core/target/release/libinkora_preview_core.a -o "$RUNNER_TEMP/bifrost-text-host"
+          lipo -verify_arch arm64 "$RUNNER_TEMP/bifrost-text-host"
+      - name: Compile Windows host (synthetic assets, no package)
+        if: runner.os == 'Windows' && vars.BIFROST_TEXT_CI_ASSETS != '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          web="$(mktemp -d)"
+          mkdir -p "$web/bridge/Adapter"
+          printf '<!doctype html><title>Synthetic build fixture only</title>\n' > "$web/index.html"
+          printf '// Synthetic build fixture only.\n' > "$web/bridge/startup.mjs"
+          cp Bridge/Adapter/*.mjs "$web/bridge/Adapter/"
+          BIFROST_TEXT_WINDOWS_WEB="$(cygpath -w "$web")"
+          export BIFROST_TEXT_WINDOWS_WEB
+          cargo test --locked --manifest-path Desktop/Windows/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo build --release --locked --manifest-path Desktop/Windows/Cargo.toml --target x86_64-pc-windows-msvc
+          node --test Desktop/Windows/tests/transport.test.mjs
+      - name: Explicitly block unreviewed release tags
+        if: github.ref_type == 'tag' && vars.BIFROST_TEXT_CI_ASSETS != '1'
+        shell: bash
+        run: |
+          echo "::error::Reviewed Web assets and complete package notices are required for a Release."
+          exit 1
+      - name: Build and smoke test macOS ZIP
+        if: runner.os == 'macOS' && vars.BIFROST_TEXT_CI_ASSETS == '1'
+        shell: bash
+        run: bash Packaging/ci/macos.sh "$RUNNER_TEMP/bifrost-text-release"
+      - name: Build and smoke test Windows ZIP
+        if: runner.os == 'Windows' && vars.BIFROST_TEXT_CI_ASSETS == '1'
+        shell: pwsh
+        run: ./Packaging/ci/windows.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'bifrost-text-release')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: vars.BIFROST_TEXT_CI_ASSETS == '1'
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/bifrost-text-release/${{ matrix.artifact }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Verify both native packages (no publication)
+    needs: native
+    if: vars.BIFROST_TEXT_CI_ASSETS == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      manifest_sha: ${{ steps.check.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bifrost-text-macos-arm64
+          path: incoming/mac
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bifrost-text-windows-x64
+          path: incoming/win
+      - name: Check exact artifact sets, architectures, version and notices
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(ls -A incoming/mac)" = bifrost-text-macos-arm64.zip
+          test "$(ls -A incoming/win)" = bifrost-text-windows-x64.zip
+          mkdir ready
+          mv incoming/mac/bifrost-text-macos-arm64.zip incoming/win/bifrost-text-windows-x64.zip ready/
+          tag="v$(cat VERSION)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          python3 Packaging/ci/release_assets.py ready "$tag" > SHA256SUMS.txt
+          cp LICENSE WebAssets/NOTICE ready/
+          mv SHA256SUMS.txt ready/
+          (cd ready && sha256sum --strict --check SHA256SUMS.txt)
+          echo "manifest_sha=$(sha256sum ready/SHA256SUMS.txt | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          {
+            echo "Verified $tag at $(git rev-parse HEAD)"
+            echo
+            sed 's/^/    /' ready/SHA256SUMS.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-packages
+          path: ready/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Verify tag and publish complete Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag on main
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == "v$(cat VERSION)" ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-packages
+          path: ready
+      - name: Create draft, validate remote assets, publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          MANIFEST_SHA: ${{ needs.verify.outputs.manifest_sha }}
+        run: |
+          set -euo pipefail
+          verify_files() (
+            cd "$1"
+            test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
+            printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA" | sha256sum --strict --check -
+            sha256sum --strict --check SHA256SUMS.txt
+          )
+          verify_files ready
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release already exists; no existing assets will be overwritten."
+            exit 1
+          fi
+          gh release create "$TAG" ready/bifrost-text-macos-arm64.zip ready/bifrost-text-windows-x64.zip \
+            ready/LICENSE ready/NOTICE ready/SHA256SUMS.txt --draft --verify-tag --generate-notes --title "$TAG"
+          verify_dir="$(mktemp -d)"
+          gh release download "$TAG" --dir "$verify_dir"
+          verify_files "$verify_dir"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(git rev-parse HEAD)"
+          gh release edit "$TAG" --draft=false
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
