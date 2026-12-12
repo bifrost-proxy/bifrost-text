@@ -58,7 +58,7 @@ final class EditorWindow: NSWindow {
     }
 }
 
-final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSWindowDelegate {
+final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSWindowDelegate, WKUIDelegate {
     private lazy var menus = DesktopMenu(installGlobally: !snapshotOnly) { [weak self] in self?.sendMenu($0,$1) }
     private enum CloseAction { case closeWindow, quit }
     private var closePending: CloseAction?
@@ -67,6 +67,13 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var saveRecent = false
     private var catalogReady = false
     private var approvedOpenQueue: [URL] = []
+    private var hostWorkspace: URL?
+    private weak var coordinator: PreviewApplication?
+    private var windowID: UUID?
+    private var children: [UUID:PreviewApplication] = [:]
+    private var quitQueue: [PreviewApplication] = []
+    private var initialSettings: [String:Any]?
+    private var appRoot: PreviewApplication { coordinator ?? self }
     private var fullscreenTarget: Bool?
     var window: NSWindow!
     var web: WKWebView!
@@ -86,26 +93,32 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         let explicitWorkspace = args.firstIndex(of: "--workspace").flatMap { $0+1 < args.count ? URL(fileURLWithPath: args[$0+1], isDirectory: true) : nil }
         let isolatedWorkspace = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("bifrost-text Review", isDirectory: true)
-        let workspace = explicitWorkspace ?? (snapshotOnly ? nil : isolatedWorkspace)
-        guard let bridge = NativeBridge(fixture: root.appendingPathComponent("fixture.json"), workspace: workspace) else {
+        let workspace = hostWorkspace ?? explicitWorkspace ?? (snapshotOnly ? nil : isolatedWorkspace)
+        hostWorkspace=workspace
+        guard let bridge = NativeBridge(fixture: root.appendingPathComponent("fixture.json"), workspace: workspace, settings:initialSettings) else {
             previewFail("Rust core could not load the synthetic fixture")
         }
-        if snapshotOnly, let i = args.firstIndex(of:"--file-fixture"), i+1 < args.count {
+        if coordinator == nil, snapshotOnly, let i = args.firstIndex(of:"--file-fixture"), i+1 < args.count {
             do {
                 RuntimeEvidence.selectedFixture = try bridge.grant(URL(fileURLWithPath: args[i+1]), mayCreate:false)
             } catch { previewFail("Test fixture grant failed: \(error.localizedDescription)") }
         }
-        if snapshotOnly, let i = args.firstIndex(of: "--folder-fixture"), i+1 < args.count {
+        if coordinator == nil, snapshotOnly, let i = args.firstIndex(of: "--folder-fixture"), i+1 < args.count {
             do { RuntimeEvidence.selectedFolder = try bridge.grantFolder(URL(fileURLWithPath: args[i+1])) }
             catch { previewFail("Test folder grant failed: \(error.localizedDescription)") }
         }
         self.bridge=bridge
-        if snapshotOnly, args.contains("--verify-recent-seed"), let path=explicitWorkspace {
+        if coordinator == nil, snapshotOnly, args.contains("--verify-recent-seed"), let path=explicitWorkspace {
             approvedOpenQueue = ["甲目录","乙目录"].map {
                 path.appendingPathComponent($0).appendingPathComponent("同名.md")
             }
         }
-        if let workspace { recent=RecentDocuments(workspace:workspace) }
+        if let coordinator { recent=coordinator.recent }
+        else if let workspace { recent=RecentDocuments(workspace:workspace) }
+        bridge.desktopNewWindow = { [weak self] files in
+            guard let self else {return false}
+            return self.appRoot.addWindow(inherit:self.bridge?.currentSettings(),files:files) != nil
+        }
         bridge.recentChanged = { [weak self] enabled in
             guard let self else {return}
             self.saveRecent=enabled
@@ -135,27 +148,59 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
                 if let error { previewFail(error) }
                 self.web=WKWebView(frame:NSRect(x:0,y:0,width:1120,height:760),configuration:cfg)
                 self.web.navigationDelegate=self
+                self.web.uiDelegate=self
                 self.window = EditorWindow(editor: self.web)
                 self.window.center()
                 self.window.delegate = self
                 _ = self.menus
                 if !self.snapshotOnly {
                     self.window.makeKeyAndOrderFront(nil)
-                    NSApp.activate(ignoringOtherApps:true)
+                    if self.coordinator == nil { NSApp.activate(ignoringOtherApps:true) }
                 }
                 self.web.load(URLRequest(url:OfflinePolicy.entry))
             }
         }
     }
+    @discardableResult private func addWindow(inherit:[String:Any]?,files:[URL]) -> PreviewApplication? {
+        guard let hostWorkspace,children.count<8,
+              !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") else {return nil}
+        let id=UUID()
+        let child=PreviewApplication(root,nil,snapshotOnly)
+        child.coordinator=self
+        child.windowID=id
+        child.initialSettings=inherit
+        child.approvedOpenQueue=files
+        child.hostWorkspace=hostWorkspace.appendingPathComponent("windows",isDirectory:true)
+            .appendingPathComponent(id.uuidString,isDirectory:true)
+        children[id]=child
+        child.applicationDidFinishLaunching(Notification(name:NSApplication.didFinishLaunchingNotification))
+        return child
+    }
+    func windowDidBecomeKey(_ notification:Notification) {
+        if !snapshotOnly { menus.activate() }
+    }
+    func windowWillClose(_ notification:Notification) {
+        if let id=windowID,let coordinator {
+            DispatchQueue.main.async { coordinator.children.removeValue(forKey:id) }
+        }
+    }
+    func webViewDidClose(_ webView:WKWebView) { window?.performClose(nil) }
+
     private func noteRecent(_ url:URL,replacing old:URL?=nil) {
         guard saveRecent else {return}
         recent?.record(url,replacing:old)
-        menus.updateRecent(recent?.entries ?? [])
+        appRoot.refreshRecentMenus()
+    }
+    private func refreshRecentMenus() {
+        for entry in [self]+Array(children.values) {
+            entry.menus.updateRecent(entry.saveRecent ? recent?.entries ?? []:[])
+        }
     }
     func application(_ application:NSApplication,open urls:[URL]) {
         guard !snapshotOnly else {return}
-        approvedOpenQueue.append(contentsOf:urls.prefix(max(0,24-approvedOpenQueue.count)))
-        drainOpenQueue()
+        let target=children.values.first(where:{$0.window === NSApp.keyWindow}) ?? self
+        target.approvedOpenQueue.append(contentsOf:urls.prefix(max(0,24-target.approvedOpenQueue.count)))
+        target.drainOpenQueue()
     }
     private func drainOpenQueue() {
         guard catalogReady,let bridge,!approvedOpenQueue.isEmpty else {return}
@@ -173,10 +218,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private func sendMenu(_ command: String, _ argument: String?) {
         if command=="desktop.recent",let argument,let id=UUID(uuidString:argument) {
             if let url=recent?.resolve(id) { approvedOpenQueue.append(url);drainOpenQueue() }
-            else { recent?.remove(id);menus.updateRecent(recent?.entries ?? []) }
+            else { recent?.remove(id);appRoot.refreshRecentMenus() }
             return
         }
-        if command=="file.clearRecent" {recent?.clear();menus.updateRecent([])}
+        if command=="file.clearRecent" {recent?.clear();appRoot.refreshRecentMenus()}
         web?.callAsyncJavaScript("return window.__inkoraNativeMenu?.(command, arg)",
                                 arguments:["command":command,"arg":argument as Any? ?? NSNull()],
                                 in:nil,in:.page) { _ in }
@@ -213,7 +258,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         closePending=nil
         switch choice {
         case .closeWindow: if confirmed { window.close() }
-        case .quit: NSApp.reply(toApplicationShouldTerminate:confirmed)
+        case .quit: appRoot.continueQuit(confirmed)
         }
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool {
@@ -221,10 +266,18 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         if closePending == nil { requestClose(.closeWindow) }
         return false
     }
+    private func continueQuit(_ confirmed:Bool) {
+        guard confirmed else {quitQueue.removeAll(); NSApp.reply(toApplicationShouldTerminate:false);return}
+        if quitQueue.isEmpty { NSApp.reply(toApplicationShouldTerminate:true) }
+        else { quitQueue.removeFirst().requestClose(.quit) }
+    }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        if snapshotOnly || window?.isVisible != true { return .terminateNow }
-        guard closePending == nil else { return .terminateCancel }
-        requestClose(.quit)
+        if snapshotOnly { return .terminateNow }
+        let active=([self]+Array(children.values)).filter{$0.window?.isVisible==true}
+        if active.isEmpty { return .terminateNow }
+        guard quitQueue.isEmpty,active.allSatisfy({$0.closePending==nil}) else { return .terminateCancel }
+        quitQueue=active
+        DispatchQueue.main.async { self.continueQuit(true) }
         return .terminateLater
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
@@ -233,6 +286,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation:WKNavigation!,withError error:Error) { previewFail(String(describing:error)) }
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
+        if snapshotOnly && CommandLine.arguments.contains("--verify-multi-window") {
+            if coordinator == nil { verifyMultipleWindows() }
+            return
+        }
         if snapshotOnly && (CommandLine.arguments.contains("--verify-recent-seed") || CommandLine.arguments.contains("--verify-recent-open")) {
             RecentEvidence.verify(web,menu:menus.menu,reopen:CommandLine.arguments.contains("--verify-recent-open"))
             return
@@ -242,5 +299,41 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             return
         }
         RuntimeEvidence.verify(web, snapshotPath: snapshotPath, exitAfterSnapshot: snapshotOnly)
+    }
+}
+
+extension PreviewApplication {
+    @MainActor private func verifyMultipleWindows() {
+        Task { @MainActor in
+            do {
+                func until(_ description:String,_ fn:() async throws->Bool) async throws {
+                    for _ in 0..<180 {
+                        if try await fn() {return}
+                        try await Task.sleep(nanoseconds:30_000_000)
+                    }
+                    throw NSError(domain:description,code:1)
+                }
+                try await until("primary catalog") { self.catalogReady }
+                func find(_ id:String,_ menu:NSMenu)->NSMenuItem? {
+                    for item in menu.items {
+                        if (item.representedObject as? [String])?.first==id {return item}
+                        if let sub=item.submenu,let result=find(id,sub) {return result}
+                    }
+                    return nil
+                }
+                guard let item=find("file.newWindow",menus.menu),let action=item.action,
+                      NSApp.sendAction(action,to:item.target,from:item) else {
+                    throw NSError(domain:"New Window action",code:1)
+                }
+                try await until("second catalog") { self.children.count==1 && self.children.values.first?.catalogReady==true }
+                guard let child=children.values.first,child.window !== window,child.web !== web,
+                      child.hostWorkspace != hostWorkspace else { throw NSError(domain:"Shared window state",code:1) }
+                guard let zoom=find("view.zoomIn",child.menus.menu),let action=zoom.action,
+                      NSApp.sendAction(action,to:zoom.target,from:zoom) else { throw NSError(domain:"Child Zoom action",code:1) }
+                try await until("zoom routed to wrong window") { abs(child.web.pageZoom-1.1)<0.01 && abs(self.web.pageZoom-1)<0.01 }
+                print("MAC_MULTI_WINDOW_OK editor-workspaces-isolated menu-routed-to-child")
+                fflush(stdout);NSApp.terminate(nil)
+            } catch { previewFail("Multi-window evidence: \(error)") }
+        }
     }
 }

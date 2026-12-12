@@ -36,7 +36,7 @@ import WebKit
                 try require(entry("app.preferences")?.keyEquivalent==",","missing preference shortcut")
                 try require(entry("app.preferences")?.keyEquivalentModifierMask == [.command],"wrong preference modifiers")
                 try require(entry("edit.findInFolder")?.keyEquivalentModifierMask == [.command,.shift],"wrong folder search shortcut")
-                for id in ["export.pdf","image.uploadAll","app.checkUpdates","file.newWindow"] {
+                for id in ["export.pdf","image.uploadAll","app.checkUpdates"] {
                     try require(entry(id)?.isEnabled==false,"unimplemented entry should be disabled: "+id)
                 }
                 let pageThemes=["xuan","snow","mist","lilac","rouge","celadon","letter","mo","sea","rime","dusk","pine","lacquer","lamplight"]
@@ -78,6 +78,14 @@ import WebKit
                 try await until("Window level did not float") { window.level == .floating }
                 try press("view.alwaysOnTop")
                 try await until("Window level did not restore") { window.level == level }
+                try press("edit.copyMarkdown")
+                try await until("Copy as Markdown never wrote to the isolated pasteboard") {
+                    try await web.callAsyncJavaScript("""
+                        const invoke=(channel,args=[])=>window.__TAURI_INTERNALS__.invoke('ipc',{channel,args});
+                        const text=await invoke('clipboard:readText');
+                        return text.includes('Bdoc');
+                    """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                }
                 try press("help.quickStart")
                 try await until("Quick Start content missing") { try await js("document.body.innerText.includes('快速上手')") }
                 try press("help.shortcuts")

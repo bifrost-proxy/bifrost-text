@@ -26,9 +26,9 @@ final class DesktopMenu: NSObject {
     }
     private static let local: Set<String> = [
         "app.preferences","help.about","help.shortcuts","help.quickStart","help.markdownRef",
-        "file.new","file.newFromTemplate","file.open","file.openFolder","file.quickOpen","file.reopenClosed",
-        "file.clearRecent","file.rename","file.reveal","file.import","file.save","file.saveAs","file.saveAll","file.properties","file.history","file.closeTab",
-        "edit.undo","edit.redo","edit.selectWord","edit.selectLine","edit.selectScope","edit.selectBlock",
+        "file.new","file.newWindow","file.newFromTemplate","file.open","file.openFolder","file.quickOpen","file.reopenClosed",
+        "file.clearRecent","file.rename","file.reveal","file.copyPath","file.import","file.save","file.saveAs","file.saveAll","file.properties","file.history","file.closeTab",
+        "edit.undo","edit.redo","edit.copyMarkdown","edit.copyHtml","edit.copyPlain","edit.copyRich","edit.pastePlain","link.copy","edit.selectWord","edit.selectLine","edit.selectScope","edit.selectBlock",
         "edit.addCaretAbove","edit.addCaretBelow","edit.deleteWord","edit.deleteLine","edit.deleteScope","edit.deleteBlock",
         "edit.moveUp","edit.moveDown","edit.jumpTop","edit.jumpSelection","edit.jumpBottom","edit.find","edit.findNext","edit.findPrev",
         "edit.replace","edit.findInFolder","edit.lineEnding.lf","edit.lineEnding.crlf","edit.pangu","edit.spellcheck",
@@ -52,6 +52,11 @@ final class DesktopMenu: NSObject {
         rebuild(nil)
     }
     var menu: NSMenu { bar }
+    func activate() {
+        NSApp.mainMenu=bar
+        NSApp.windowsMenu=bar.items.first(where:{$0.identifier?.rawValue=="window"})?.submenu
+        NSApp.helpMenu=bar.items.first(where:{$0.identifier?.rawValue=="help"})?.submenu
+    }
 
     @discardableResult func accept(_ value: Any) -> Bool {
         guard JSONSerialization.isValidJSONObject(value),
@@ -158,8 +163,9 @@ final class DesktopMenu: NSObject {
                 if let title=node.label {
                     let sub=submenu(tr(title),bar)
                     add(node.items,sub)
-                    if installGlobally && node.role=="window" { NSApp.windowsMenu=sub }
-                    if installGlobally && node.role=="help" { NSApp.helpMenu=sub }
+                    if let role=node.role, role=="window" || role=="help" {
+                        bar.items.last?.identifier=NSUserInterfaceItemIdentifier(role)
+                    }
                 }
             }
         } else {
@@ -169,13 +175,13 @@ final class DesktopMenu: NSObject {
             }
         }
         update(state)
-        if installGlobally { NSApp.mainMenu=bar }
+        if NSApp.mainMenu === bar || (installGlobally && NSApp.mainMenu==nil) { activate() }
     }
     private func make(_ id:String,_ title:String,_ key:String?,arg:String?=nil)->NSMenuItem {
         // Do not expose shell/network/update/export operations until the native
         // API actually implements them and the corresponding behavior is tested.
-        let enabled = id != "table.copy" && (id=="desktop.recent" || Self.local.contains(id) || id=="theme.set" || id=="codeTheme.set"
-            || (id.hasPrefix("para.") || id.hasPrefix("fmt.") || id.hasPrefix("table.")))
+        let enabled = id=="desktop.recent" || Self.local.contains(id) || id=="theme.set" || id=="codeTheme.set"
+            || id.hasPrefix("para.") || id.hasPrefix("fmt.") || id.hasPrefix("table.")
         let item=NSMenuItem(title:title,action:enabled ? #selector(run(_:)):nil,keyEquivalent:"")
         item.isEnabled=enabled
         item.target=self

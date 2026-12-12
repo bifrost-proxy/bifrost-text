@@ -9,16 +9,25 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var localFiles: Set<String> = []
     var openedFile: ((URL,URL?) -> Void)?
     var recentChanged: ((Bool) -> Void)?
+    private lazy var pasteboard: NSPasteboard = CommandLine.arguments.contains("--snapshot-only")
+        ? NSPasteboard.withUniqueName() : .general
+    var desktopNewWindow: (([URL]) -> Bool)?
     var desktopClose: ((Bool) -> Void)?
     var desktopThemeList: ((Any) -> Void)?
     var desktopMenu: ((String, Any) -> Bool)?
     private let handle: UnsafeMutableRawPointer
     private static let limit = 8 * 1024 * 1024
 
-    init?(fixture: URL, workspace: URL?) {
+    init?(fixture: URL, workspace: URL?, settings: [String:Any]?=nil) {
         guard let fixtureData = try? Data(contentsOf: fixture),
               var input = (try? JSONSerialization.jsonObject(with: fixtureData)) as? [String: Any] else { return nil }
         if let workspace { input["workspace"] = workspace.path }
+        if let settings, var defaults=input["defaults"] as? [String:Any] {
+            var inherited=settings
+            if var general=inherited["general"] as? [String:Any] { general["onLaunch"]="new"; inherited["general"]=general }
+            defaults["settings"]=inherited
+            input["defaults"]=defaults
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: input), data.count <= Self.limit,
               let core = data.withUnsafeBytes({ bytes in
                   inkora_core_new(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
@@ -64,6 +73,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
     }
 
+    func currentSettings() -> [String:Any]? {
+        let raw=Data(#"{"channel":"settings:get","args":[]}"#.utf8)
+        guard let ptr=raw.withUnsafeBytes({inkora_core_call(handle,$0.bindMemory(to:UInt8.self).baseAddress,$0.count)}) else {return nil}
+        defer { inkora_response_free(ptr) }
+        return ((try? JSONSerialization.jsonObject(with:Data(String(cString:ptr).utf8))) as? [String:Any])?["value"] as? [String:Any]
+    }
     private func respond(_ value: Any, _ reply: @escaping (Any?, String?) -> Void) {
         guard let data = try? JSONSerialization.data(withJSONObject: ["ok":true, "value":value]) else {
             reply(nil,"文件结果编码失败"); return
@@ -85,6 +100,40 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
            let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let channel = request["channel"] as? String {
             switch channel {
+            case "window:new":
+                guard let args=request["args"] as? [[String:Any]], args.count==1,
+                      args[0].keys.allSatisfy({$0=="files"}) else { replyHandler(nil,"无效的新窗口参数"); return }
+                let files: [String]
+                if let raw=args[0]["files"] {
+                    guard let names=raw as? [String],names.count<=8,names.allSatisfy({localFiles.contains($0)}) else {
+                        replyHandler(nil,"新窗口只能打开已授权的本地文件");return
+                    }
+                    files=names
+                } else { files=[] }
+                guard desktopNewWindow?(files.map{URL(fileURLWithPath:$0)})==true else { replyHandler(nil,"无法打开新的 Bdoc 窗口");return }
+                respond(NSNull(),replyHandler)
+                return
+            case "clipboard:write":
+                guard let args=request["args"] as? [[String:Any]],args.count==1,
+                      let text=args[0]["text"] as? String,text.utf8.count<=4_194_304 else {
+                    replyHandler(nil,"剪贴板文字无效或过大");return
+                }
+                let item=NSPasteboardItem()
+                guard item.setString(text,forType:.string) else {replyHandler(nil,"无法编码剪贴板文字");return}
+                if let html=args[0]["html"] {
+                    guard let html=html as? String,html.utf8.count<=4_194_304,item.setString(html,forType:.html) else {
+                        replyHandler(nil,"剪贴板 HTML 无效或过大");return
+                    }
+                }
+                pasteboard.clearContents()
+                guard pasteboard.writeObjects([item]) else {replyHandler(nil,"无法写入剪贴板");return}
+                respond(NSNull(),replyHandler)
+                return
+            case "clipboard:readText":
+                guard (request["args"] as? [Any])?.isEmpty==true else {replyHandler(nil,"无效的剪贴板参数");return}
+                let text=pasteboard.string(forType:.string) ?? ""
+                guard text.utf8.count<=4_194_304 else {replyHandler(nil,"剪贴板文字过大");return}
+                respond(text,replyHandler);return
             case "window:close-confirmed", "window:close-cancelled":
                 guard (request["args"] as? [Any])?.isEmpty == true else {
                     replyHandler(nil,"无效的关闭参数"); return
