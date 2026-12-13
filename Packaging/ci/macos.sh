@@ -13,6 +13,8 @@ ditto -x -k "$zip" "$work/unpacked"
 unpacked="$work/unpacked/bifrost-text.app"
 codesign --verify --strict "$unpacked"
 lipo "$unpacked/Contents/MacOS/InkoraPreview" -verify_arch arm64
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIconFile' "$unpacked/Contents/Info.plist")" = "Bdoc.icns"
+cmp Desktop/Branding/Bdoc.icns "$unpacked/Contents/Resources/Bdoc.icns"
 python3 Tests/editor-roundtrip.py "$unpacked"
 python3 Tests/folder-roundtrip.py "$unpacked"
 

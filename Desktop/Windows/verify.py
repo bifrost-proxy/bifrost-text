@@ -35,6 +35,7 @@ def smoke_extracted_zip(directory, env):
     extracted = directory / "解压 测试"
     with zipfile.ZipFile(bundle) as archive:
         archive.extractall(extracted)
+    run(sys.executable, ROOT / "Packaging/ci/windows-icon.py", extracted / executable.name, timeout=15)
     digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
     print(f"candidate={env.get('GITHUB_SHA') or 'unrecorded-local-build'} "
           f"runner={platform.machine()} os={platform.system()} "

@@ -17,4 +17,5 @@ expected="Bdoc $(tr -d '\r\n' < VERSION)"
 actual="$(Desktop/Windows/target/x86_64-pc-windows-msvc/release/bifrost-text.exe --version | tr -d '\r')"
 test "$actual" = "$expected"
 echo "Verified native executable version: $actual"
+python Packaging/ci/windows-icon.py Desktop/Windows/target/x86_64-pc-windows-msvc/release/bifrost-text.exe
 node --test Desktop/Windows/tests/transport.test.mjs

@@ -7,6 +7,7 @@ app="${1:-$d/build/bifrost-text.app}"
 if [[ -e "$app" ]]; then echo "Build destination already exists: $app" >&2; exit 2; fi
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res/Web"
+cp Desktop/Branding/Bdoc.icns "$res/Bdoc.icns"
 python3 Packaging/stage-web.py "$res/Web"
 version="$(cat VERSION)"
 if [[ "$version" != <->.<->.<-> ]]; then echo "Invalid VERSION" >&2; exit 2; fi
@@ -18,6 +19,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>InkoraPreview</string>
 <key>CFBundleName</key><string>Bdoc</string>
 <key>CFBundleDisplayName</key><string>Bdoc</string>
+<key>CFBundleIconFile</key><string>Bdoc.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>CFBundleShortVersionString</key><string>$version</string>

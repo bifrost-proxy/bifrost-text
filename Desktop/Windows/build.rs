@@ -3,6 +3,10 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    #[cfg(windows)]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        app_icon();
+    }
     println!("cargo:rerun-if-env-changed=BIFROST_TEXT_WINDOWS_WEB");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("assets.rs");
     let Some(folder) = env::var_os("BIFROST_TEXT_WINDOWS_WEB") else {
@@ -85,4 +89,51 @@ fn main() {
     }
     code.push_str("_ => None,\n}");
     fs::write(out, code).unwrap();
+}
+
+#[cfg(windows)]
+fn app_icon() {
+    use std::process::Command;
+    const ICON: &str = "../Branding/Bdoc.ico";
+    println!("cargo:rerun-if-changed={ICON}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    fs::copy(ICON, out.join("Bdoc.ico")).expect("stage Bdoc application icon");
+    fs::write(out.join("Bdoc.rc"), "1 ICON \"Bdoc.ico\"\r\n").expect("write Windows icon resource");
+    // Native CI uses the installed Windows SDK. If its tools are not on
+    // PATH, discover the newest SDK that has an x64 resource compiler.
+    let mut compilers = vec![PathBuf::from("rc.exe")];
+    if let Some(kits) = env::var_os("ProgramFiles(x86)") {
+        let bin = PathBuf::from(kits).join("Windows Kits/10/bin");
+        let mut installed = fs::read_dir(bin)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("x64/rc.exe"))
+            .filter(|file| file.is_file())
+            .collect::<Vec<_>>();
+        installed.sort_unstable_by(|a, b| b.cmp(a));
+        compilers.extend(installed);
+    }
+    let compiler = compilers.into_iter().find_map(|path| {
+        match Command::new(&path)
+            .args(["/fo", "Bdoc.res", "Bdoc.rc"])
+            .current_dir(&out)
+            .status()
+        {
+            Ok(status) => {
+                assert!(status.success(), "Windows SDK failed to compile Bdoc icon");
+                Some(path)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("Could not start Windows SDK resource compiler: {error}"),
+        }
+    });
+    assert!(
+        compiler.is_some(),
+        "A Windows SDK with rc.exe is required for Bdoc"
+    );
+    println!(
+        "cargo:rustc-link-arg-bin=bifrost-text={}",
+        out.join("Bdoc.res").display()
+    );
 }
