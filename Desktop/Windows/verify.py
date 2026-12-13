@@ -24,9 +24,11 @@ def smoke_extracted_zip(directory, env):
     """Launch the packaged binary, not the build-tree executable."""
     run("cargo", "build", "--locked", "--release", "--target", TARGET, env=env)
     executable = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release" / "bifrost-text.exe"
+    version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
     bundle = directory / "private-smoke.zip"
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(executable, executable.name)
+        archive.writestr("VERSION", version + "\n")
         if env.get("BIFROST_TEXT_CI_ASSETS") == "1":
             for name in ("LICENSE", "NOTICE"):
                 archive.write(directory / name, name)
@@ -41,6 +43,11 @@ def smoke_extracted_zip(directory, env):
     # private temporary directory. Never fall back to the interactive profile.
     token = uuid.uuid4().hex
     child = {**env, "TMP": str(directory), "TEMP": str(directory)}
+    actual = subprocess.run([extracted / executable.name, "--version"], cwd=extracted,
+                            env=child, check=True, timeout=15, capture_output=True,
+                            encoding="utf-8").stdout.strip()
+    if actual != f"Bdoc {version}":
+        raise RuntimeError(f"Extracted executable version {actual!r} != Bdoc {version}")
     for mode in ("--smoke-edit", "--smoke-reopen", "--smoke-folder"):
         if mode == "--smoke-folder":
             token = uuid.uuid4().hex

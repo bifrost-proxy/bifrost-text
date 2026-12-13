@@ -13,4 +13,8 @@ BIFROST_TEXT_WINDOWS_WEB="$(cygpath -w "$web")"
 export BIFROST_TEXT_WINDOWS_WEB
 cargo test --locked --manifest-path Desktop/Windows/Cargo.toml --target x86_64-pc-windows-msvc
 cargo build --release --locked --manifest-path Desktop/Windows/Cargo.toml --target x86_64-pc-windows-msvc
+expected="Bdoc $(tr -d '\r\n' < VERSION)"
+actual="$(Desktop/Windows/target/x86_64-pc-windows-msvc/release/bifrost-text.exe --version | tr -d '\r')"
+test "$actual" = "$expected"
+echo "Verified native executable version: $actual"
 node --test Desktop/Windows/tests/transport.test.mjs

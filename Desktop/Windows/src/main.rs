@@ -17,6 +17,13 @@ mod titlebar;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("Bdoc {}", include_str!("../../../VERSION").trim());
+        return Ok(());
+    }
     host::run()
 }
 
