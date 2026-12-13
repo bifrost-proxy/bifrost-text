@@ -80,15 +80,17 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     var scheme: LocalAssets!
     let snapshotPath: String?
     let snapshotOnly: Bool
+    private let hideWindow: Bool
     let root: URL
-    init(_ root:URL,_ snapshot:String?,_ snapshotOnly:Bool) {
+    init(_ root:URL,_ snapshot:String?,_ snapshotOnly:Bool, hideWindow: Bool = false) {
+        self.hideWindow = snapshotOnly || hideWindow
         self.root=root; snapshotPath=snapshot; self.snapshotOnly=snapshotOnly
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
-        if snapshotOnly, #available(macOS 14.0, *) { cfg.preferences.inactiveSchedulingPolicy = .none }
+        if hideWindow, #available(macOS 14.0, *) { cfg.preferences.inactiveSchedulingPolicy = .none }
         let args = CommandLine.arguments
         let explicitWorkspace = args.firstIndex(of: "--workspace").flatMap { $0+1 < args.count ? URL(fileURLWithPath: args[$0+1], isDirectory: true) : nil }
         let isolatedWorkspace = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -153,7 +155,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
                 self.window.center()
                 self.window.delegate = self
                 _ = self.menus
-                if !self.snapshotOnly {
+                if !self.hideWindow {
                     self.window.makeKeyAndOrderFront(nil)
                     if self.coordinator == nil { NSApp.activate(ignoringOtherApps:true) }
                 }
@@ -165,7 +167,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         guard let hostWorkspace,children.count<8,
               !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") else {return nil}
         let id=UUID()
-        let child=PreviewApplication(root,nil,snapshotOnly)
+        let child=PreviewApplication(root,nil,snapshotOnly,hideWindow:hideWindow)
         child.coordinator=self
         child.windowID=id
         child.initialSettings=inherit
@@ -286,6 +288,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation:WKNavigation!,withError error:Error) { previewFail(String(describing:error)) }
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
+        // A restored document need not resemble the demo, or even be editable.
+        // Normal windows must never run fixture probes or exit on their deadlines.
+        guard snapshotOnly || snapshotPath != nil else { return }
         if snapshotOnly && CommandLine.arguments.contains("--verify-multi-window") {
             if coordinator == nil { verifyMultipleWindows() }
             return

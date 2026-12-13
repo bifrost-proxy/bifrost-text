@@ -10,17 +10,21 @@ enum RuntimeEvidence {
     static var selectedFixture: String?
     static var selectedFolder: String?
     static func verify(_ web: WKWebView, snapshotPath: String?, exitAfterSnapshot: Bool, attempt: Int = 0) {
-        let probe = "JSON.stringify({text:document.body.innerText.slice(0,1000), editors:document.querySelectorAll('[contenteditable=true]').length})"
-        web.evaluateJavaScript(probe) { result, error in
-            let text = result as? String ?? ""
-            guard text.contains("Bdoc · 本地预览"), !text.contains("\"editors\":0") else {
-                guard attempt < 35 else { previewFail("Editor did not become ready: \(text) \(String(describing: error))") }
+        // Never copy document text into process output or diagnostic errors.
+        let probe = "Boolean(document.querySelector('[contenteditable=true]'))"
+        web.evaluateJavaScript(probe) { result, _ in
+            guard (result as? Bool) == true else {
+                guard attempt < 35 else {
+                    if exitAfterSnapshot { previewFail("Diagnostic editor did not become ready") }
+                    // A requested screenshot must not take down a live editing session.
+                    return
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                     verify(web, snapshotPath: snapshotPath, exitAfterSnapshot: exitAfterSnapshot, attempt: attempt + 1)
                 }
                 return
             }
-            print("PREVIEW_READY \(text)")
+            print("PREVIEW_READY")
             fflush(stdout)
             if exitAfterSnapshot, let folder = selectedFolder {
                 FolderEvidence.verify(web, folder: folder)
@@ -83,13 +87,17 @@ enum RuntimeEvidence {
         web.takeSnapshot(with: settings) { image, error in
             guard let tiff = image?.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
                   let png = bitmap.representation(using: .png, properties: [:]) else {
-                previewFail("Snapshot failed: \(String(describing:error))")
+                if shouldExit { previewFail("Snapshot failed: \(String(describing:error))") }
+                return
             }
             do {
                 try png.write(to: URL(fileURLWithPath: path), options: .atomic)
                 print("SNAPSHOT_SAVED")
                 fflush(stdout)
-            } catch { previewFail("Snapshot write failed: \(error)") }
+            } catch {
+                if shouldExit { previewFail("Snapshot write failed: \(error)") }
+                return
+            }
             if shouldExit { NSApp.terminate(nil) }
         }
     }
