@@ -18,8 +18,11 @@ use wry::{
     http::Response,
 };
 
+#[path = "printing.rs"]
+mod printing;
 pub enum HostEvent {
-    Ipc(String),
+    Ipc(String, Instant),
+    Print(printing::Step),
     Menu(crate::menu::Action),
 }
 
@@ -129,7 +132,7 @@ fn local_webview(
         .with_initialization_script_for_main_only(include_str!("titlebar.js"), true)
         .with_ipc_handler(move |req| {
             if req.uri() == ENTRY && req.body().len() <= MAX_MESSAGE {
-                let _ = proxy.send_event(HostEvent::Ipc(req.into_body()));
+                let _ = proxy.send_event(HostEvent::Ipc(req.into_body(), Instant::now()));
             }
         })
 }
@@ -158,6 +161,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut menu = crate::native_menu::NativeMenu::install(&window, events.create_proxy())?;
     let mut close_pending = false;
     let mut exports = crate::export::Exports::default();
+    let mut printer = printing::Printer::new(events.create_proxy());
     let mut builder = local_webview(&mut context, proxy, bridge::resource);
     if let Some(mode) = profile.smoke {
         let smoke = match mode {
@@ -173,15 +177,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .smoke
         .map(|_| Instant::now() + Duration::from_secs(45));
     let mut fullscreen = false;
-    events.run(move |event, _, flow| {
-        let _keep_alive = (&window, &context);
-        *flow = deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+    events.run(move |event, target, flow| {
+        if let Some(reply) = printer.timed_out() {
+            let _ = view.evaluate_script(&reply);
+        }
+        *flow = deadline
+            .into_iter()
+            .chain(printer.deadline())
+            .min()
+            .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         if deadline.is_some_and(|end| Instant::now() >= end) {
             eprintln!("Native smoke timed out");
             *flow = ControlFlow::ExitWithCode(2);
             return;
         }
         match event {
+            Event::WindowEvent {
+                window_id, event, ..
+            } if window_id != window.id() => {
+                if matches!(event, WindowEvent::CloseRequested) {
+                    printer.close_preview(window_id)
+                }
+            }
+            Event::UserEvent(HostEvent::Print(step)) => {
+                if let Some(reply) = printer.step(step, &mut exports) {
+                    let _ = view.evaluate_script(&reply);
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -232,7 +254,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(HostEvent::Ipc(message)) => {
+            Event::UserEvent(HostEvent::Ipc(message, received)) => {
                 if let Some(mode) = profile.smoke
                     && let Some(id) = message.strip_prefix("smoke-menu:")
                 {
@@ -269,85 +291,97 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     *flow = ControlFlow::ExitWithCode(if ok { 0 } else { 3 });
                     return;
                 }
-                let script = bridge::response(ENTRY, &message, |request, channel, args| {
-                    if let Some(export) = exports.dispatch(channel, args, |kind, name| {
-                        if profile.smoke.is_some() {
-                            Ok(None)
-                        } else {
-                            crate::picker::export(&window, kind, name)
-                        }
-                    }) {
-                        return export;
+                let script = bridge::route(ENTRY, &message, |id, request, channel, args| {
+                    if printer.busy()
+                        && (channel.starts_with("export:") || crate::export::is_save(channel, args))
+                    {
+                        return Err("导出进行中，请稍候");
                     }
-                    let first = args.first().unwrap_or(&Value::Null);
-                    match channel {
-                        "menu:data" if args.len() == 1 => {
-                            menu.catalog(first).map_err(|_| "无效的菜单目录")?;
-                            crate::titlebar::layout(&window, &view)
-                                .map_err(|_| "无法更新系统菜单布局")?;
+                    if matches!(channel, "export:pdf" | "export:print") {
+                        if profile.smoke.is_some() {
+                            return Err("自动测试禁止打开系统打印对话框");
+                        }
+                        let page = exports.pages(channel, args, &printing::today())?;
+                        return printer.start(target, &mut context, id, page, received);
+                    }
+                    let mut immediate = || {
+                        if let Some(export) = exports.dispatch(channel, args, |kind, name| {
                             if profile.smoke.is_some() {
-                                view.evaluate_script("window.__bdocNativeMenuReady=true")
-                                    .map_err(|_| "无法验证系统菜单")?;
+                                Ok(None)
+                            } else {
+                                crate::picker::export(&window, kind, name)
                             }
+                        }) {
+                            return export;
                         }
-                        "menu:update" if args.len() == 1 && first.is_object() => {
-                            menu.update(first).map_err(|_| "无法同步菜单状态")?;
-                        }
-                        "window:close-confirmed" | "window:close-cancelled"
-                            if args.is_empty() && close_pending =>
-                        {
-                            close_pending = false;
-                            if channel == "window:close-confirmed" {
-                                *flow = ControlFlow::Exit
+                        let first = args.first().unwrap_or(&Value::Null);
+                        match channel {
+                            "menu:data" if args.len() == 1 => {
+                                menu.catalog(first).map_err(|_| "无效的菜单目录")?;
+                                crate::titlebar::layout(&window, &view)
+                                    .map_err(|_| "无法更新系统菜单布局")?;
+                                if profile.smoke.is_some() {
+                                    view.evaluate_script("window.__bdocNativeMenuReady=true")
+                                        .map_err(|_| "无法验证系统菜单")?;
+                                }
                             }
-                        }
-                        "dialog:message" => {
-                            if profile.smoke.is_some() {
-                                return Ok(json!(2));
+                            "menu:update" if args.len() == 1 && first.is_object() => {
+                                menu.update(first).map_err(|_| "无法同步菜单状态")?;
                             }
-                            let prompt = first["message"]
-                                .as_str()
-                                .filter(|s| s.len() <= 2048 && !s.contains('\0'))
-                                .ok_or("无效的保存提示")?;
-                            let detail = first["detail"].as_str().unwrap_or("");
-                            if detail.len() > 4096
-                                || detail.contains('\0')
-                                || first["buttons"].as_array().is_none_or(|b| b.len() != 3)
-                                || first["cancelId"] != 2
+                            "window:close-confirmed" | "window:close-cancelled"
+                                if args.is_empty() && close_pending =>
                             {
-                                return Err("无效的保存选项");
+                                close_pending = false;
+                                if channel == "window:close-confirmed" {
+                                    *flow = ControlFlow::Exit
+                                }
                             }
-                            return Ok(json!(crate::picker::confirm(&window, prompt, detail)));
-                        }
-                        "shell:openPath"
-                            if args.len() == 1
-                                && first == "/preview/themes"
-                                && profile.smoke.is_none() =>
-                        {
-                            crate::picker::themes(&profile.path.join("state"))?;
-                        }
-                        "shell:reveal" | "shell:openPath"
-                            if first
-                                .as_str()
-                                .is_some_and(|path| path.starts_with("/export/"))
-                                && profile.smoke.is_none() =>
-                        {
-                            let target = exports.last(args)?;
-                            // Do not execute user-chosen HTML/default associations
-                            // automatically. Explicit Show uses Explorer selection.
-                            if channel == "shell:openPath" {
-                                return Err("请在资源管理器中打开已导出的文件");
+                            "dialog:message" => {
+                                if profile.smoke.is_some() {
+                                    return Ok(json!(2));
+                                }
+                                let prompt = first["message"]
+                                    .as_str()
+                                    .filter(|s| s.len() <= 2048 && !s.contains('\0'))
+                                    .ok_or("无效的保存提示")?;
+                                let detail = first["detail"].as_str().unwrap_or("");
+                                if detail.len() > 4096
+                                    || detail.contains('\0')
+                                    || first["buttons"].as_array().is_none_or(|b| b.len() != 3)
+                                    || first["cancelId"] != 2
+                                {
+                                    return Err("无效的保存选项");
+                                }
+                                return Ok(json!(crate::picker::confirm(&window, prompt, detail)));
                             }
-                            crate::picker::reveal(target)?;
-                        }
-                        "dialog:openFiles" | "dialog:openFolder" | "dialog:save" => {
-                            let mode = match channel {
-                                "dialog:openFiles" => Pick::Open,
-                                "dialog:save" => Pick::Save,
-                                _ => Pick::Folder,
-                            };
-                            let value =
-                                bridge::select(&mut core, mode, args, |kind| {
+                            "shell:openPath"
+                                if args.len() == 1
+                                    && first == "/preview/themes"
+                                    && profile.smoke.is_none() =>
+                            {
+                                crate::picker::themes(&profile.path.join("state"))?;
+                            }
+                            "shell:reveal" | "shell:openPath"
+                                if first
+                                    .as_str()
+                                    .is_some_and(|path| path.starts_with("/export/"))
+                                    && profile.smoke.is_none() =>
+                            {
+                                let target = exports.last(args)?;
+                                // Do not execute user-chosen HTML/default associations
+                                // automatically. Explicit Show uses Explorer selection.
+                                if channel == "shell:openPath" {
+                                    return Err("请在资源管理器中打开已导出的文件");
+                                }
+                                crate::picker::reveal(target)?;
+                            }
+                            "dialog:openFiles" | "dialog:openFolder" | "dialog:save" => {
+                                let mode = match channel {
+                                    "dialog:openFiles" => Pick::Open,
+                                    "dialog:save" => Pick::Save,
+                                    _ => Pick::Folder,
+                                };
+                                let value = bridge::select(&mut core, mode, args, |kind| {
                                     match profile.smoke {
                                         Some(Smoke::Folder) if kind == Pick::Folder => {
                                             Ok(synthetic_folder.clone().into_iter().collect())
@@ -356,77 +390,88 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         None => crate::picker::choose(&window, kind),
                                     }
                                 })?;
-                            if mode == Pick::Open
-                                && let Some(paths) = value.as_array()
-                            {
-                                for path in paths.iter().filter_map(Value::as_str) {
-                                    menu.record(path, None);
-                                }
-                            }
-                            return Ok(value);
-                        }
-                        "window:set" if args.len() == 1 && first.is_object() => {
-                            let update = first;
-                            if let Some(title) = update
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .filter(|t| t.chars().take(1025).count() <= 1024)
-                            {
-                                window.set_title(&title.replace("Inkora", "Bdoc"));
-                            }
-                            if let Some(zoom) = update
-                                .get("zoom")
-                                .and_then(Value::as_f64)
-                                .filter(|z| (0.5..=2.5).contains(z))
-                            {
-                                let _ = view.zoom(zoom);
-                            }
-                            if let Some(top) = update.get("alwaysOnTop").and_then(Value::as_bool) {
-                                window.set_always_on_top(top);
-                            }
-                            if let Some(wanted) = update.get("fullscreen").and_then(Value::as_bool)
-                                && wanted != window.fullscreen().is_some()
-                            {
-                                window.set_fullscreen(
-                                    wanted
-                                        .then(|| Fullscreen::Borderless(window.current_monitor())),
-                                );
-                            }
-                        }
-                        "menu:data"
-                        | "menu:update"
-                        | "window:set"
-                        | "window:close-confirmed"
-                        | "window:close-cancelled" => return Err("无效的系统菜单或窗口请求"),
-                        _ => {
-                            let result = core.call(request)?;
-                            match channel {
-                                "themes:list" => menu.themes(&result),
-                                "window:init" => menu.settings(&result["settings"]),
-                                "settings:set" | "settings:replace" | "settings:reset" => {
-                                    menu.settings(&result)
-                                }
-                                "fs:rename" => {
-                                    if let Some(path) = result.as_str().filter(|s| {
-                                        std::path::Path::new(s).is_absolute() && !s.starts_with('/')
-                                    }) {
-                                        menu.record(path, first.as_str())
+                                if mode == Pick::Open
+                                    && let Some(paths) = value.as_array()
+                                {
+                                    for path in paths.iter().filter_map(Value::as_str) {
+                                        menu.record(path, None);
                                     }
                                 }
-                                "fs:write" => {
-                                    if let Some(path) = first.as_str().filter(|s| {
-                                        std::path::Path::new(s).is_absolute() && !s.starts_with('/')
-                                    }) {
-                                        menu.record(path, None)
-                                    }
-                                }
-                                _ => {}
+                                return Ok(value);
                             }
-                            return Ok(result);
+                            "window:set" if args.len() == 1 && first.is_object() => {
+                                let update = first;
+                                if let Some(title) = update
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .filter(|t| t.chars().take(1025).count() <= 1024)
+                                {
+                                    window.set_title(&title.replace("Inkora", "Bdoc"));
+                                }
+                                if let Some(zoom) = update
+                                    .get("zoom")
+                                    .and_then(Value::as_f64)
+                                    .filter(|z| (0.5..=2.5).contains(z))
+                                {
+                                    let _ = view.zoom(zoom);
+                                }
+                                if let Some(top) =
+                                    update.get("alwaysOnTop").and_then(Value::as_bool)
+                                {
+                                    window.set_always_on_top(top);
+                                }
+                                if let Some(wanted) =
+                                    update.get("fullscreen").and_then(Value::as_bool)
+                                    && wanted != window.fullscreen().is_some()
+                                {
+                                    window.set_fullscreen(
+                                        wanted.then(|| {
+                                            Fullscreen::Borderless(window.current_monitor())
+                                        }),
+                                    );
+                                }
+                            }
+                            "menu:data"
+                            | "menu:update"
+                            | "window:set"
+                            | "window:close-confirmed"
+                            | "window:close-cancelled" => return Err("无效的系统菜单或窗口请求"),
+                            _ => {
+                                let result = core.call(request)?;
+                                match channel {
+                                    "themes:list" => menu.themes(&result),
+                                    "window:init" => menu.settings(&result["settings"]),
+                                    "settings:set" | "settings:replace" | "settings:reset" => {
+                                        menu.settings(&result)
+                                    }
+                                    "fs:rename" => {
+                                        if let Some(path) = result.as_str().filter(|s| {
+                                            std::path::Path::new(s).is_absolute()
+                                                && !s.starts_with('/')
+                                        }) {
+                                            menu.record(path, first.as_str())
+                                        }
+                                    }
+                                    "fs:write" => {
+                                        if let Some(path) = first.as_str().filter(|s| {
+                                            std::path::Path::new(s).is_absolute()
+                                                && !s.starts_with('/')
+                                        }) {
+                                            menu.record(path, None)
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                return Ok(result);
+                            }
                         }
-                    }
-                    Ok(Value::Null)
+                        Ok(Value::Null)
+                    };
+                    immediate().map(Some)
                 });
+                if let Some(at) = printer.deadline() {
+                    *flow = ControlFlow::WaitUntil(at)
+                }
                 if let Some(script) = script
                     && view.evaluate_script(&script).is_err()
                 {

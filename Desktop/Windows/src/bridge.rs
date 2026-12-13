@@ -72,10 +72,22 @@ pub fn select(
     }
 }
 
+#[cfg(test)]
 pub fn response(
     source: &str,
     body: &str,
     dispatch: impl FnOnce(&Value, &str, &[Value]) -> Result<Value, &'static str>,
+) -> Option<String> {
+    route(source, body, |_, request, channel, args| {
+        dispatch(request, channel, args).map(Some)
+    })
+}
+
+// None defers delivery until the native print callback, not a successful reply.
+pub fn route(
+    source: &str,
+    body: &str,
+    dispatch: impl FnOnce(u64, &Value, &str, &[Value]) -> Result<Option<Value>, &'static str>,
 ) -> Option<String> {
     if source != ENTRY || body.len() > MAX_MESSAGE {
         return None;
@@ -92,8 +104,12 @@ pub fn response(
                 .as_array()
                 .filter(|a| a.len() <= 8)
                 .ok_or("参数无效")?;
-            dispatch(&request, channel, args)
+            dispatch(id, &request, channel, args)
         });
+    reply(id, result.transpose()?)
+}
+
+pub fn reply(id: u64, result: Result<Value, &'static str>) -> Option<String> {
     let payload = match result {
         Ok(value) => json!({"ok":true, "value":value}),
         Err(error) => json!({"ok":false, "error":error}),

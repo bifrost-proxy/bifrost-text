@@ -69,6 +69,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tao",
+ "webview2-com",
  "windows",
  "wry",
 ]

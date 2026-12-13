@@ -44,7 +44,7 @@ fn dialog_defaults_are_only_a_basename_and_unknown_formats_are_blocked() {
             .unwrap(),
         Value::Null
     );
-    for kind in ["pdf", "exe", "svg"] {
+    for kind in ["docx", "exe", "svg"] {
         assert!(
             export
                 .pick(&args(kind), |_, _| panic!("invalid format reached dialog"))
@@ -288,5 +288,108 @@ fn route_yields_opaque_handle_before_html_write() {
         fs::read_to_string(&target)
             .unwrap()
             .contains("<strong>交付</strong>")
+    );
+}
+
+#[test]
+fn pagination_is_typed_and_cannot_write_an_arbitrary_path() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("双语文档.pdf");
+    let mut exports = Exports::default();
+    let doc = json!(format!("{HEAD}</head><body>正文</body></html>"));
+    assert!(
+        exports
+            .pages("export:pdf", &[doc.clone(), json!(path), json!({})], "")
+            .is_err()
+    );
+    let token = exports
+        .pick(&args("pdf"), |_, _| Ok(Some(path.clone())))
+        .unwrap();
+    assert!(exports.text(&[token.clone(), json!("%PDF-1.7")]).is_err());
+    for config in [
+        json!({"pageSize":"poster"}),
+        json!({"margin":51}),
+        json!({"landscape":"yes"}),
+        json!(false),
+    ] {
+        assert!(
+            exports
+                .pages("export:pdf", &[doc.clone(), token.clone(), config], "")
+                .is_err()
+        );
+    }
+    let page = exports
+        .pages(
+            "export:pdf",
+            &[
+                doc.clone(),
+                token.clone(),
+                json!({
+                    "pageSize":"Letter","margin":15,"landscape":true,
+                    "header":"${title} ${today}","title":"</style><script>oops</script>",
+                    "footer":"${pageNo}/${totalPages}"
+                }),
+            ],
+            "2026-12-13",
+        )
+        .unwrap();
+    assert!(
+        page.landscape
+            && (page.width - 8.5).abs() < 0.01
+            && (page.height - 11.).abs() < 0.01
+            && (page.margin - 15. / 25.4).abs() < 0.01
+    );
+    assert!(
+        page.markup.contains("counter(page)")
+            && page.markup.contains("counter(pages)")
+            && !page.markup.contains("<script")
+    );
+    assert_eq!(page.token.as_deref(), token.as_str());
+    assert!(
+        exports
+            .publish_pdf(token.as_str().unwrap(), b"%PDF-1.7\ntruncated")
+            .is_err()
+    );
+    assert!(!path.exists());
+    assert!(
+        exports
+            .pages("export:print", &[doc.clone(), token], "")
+            .is_err()
+    );
+    assert!(
+        exports
+            .pages("export:print", &[doc], "")
+            .unwrap()
+            .token
+            .is_none()
+    );
+    assert!(
+        exports
+            .pages(
+                "export:print",
+                &[json!(format!("{HEAD}<script>alert(1)</script></head>"))],
+                ""
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn deferred_replies_are_not_reported_as_initial_success() {
+    use crate::bridge::{ENTRY, reply, route};
+    let raw =
+        json!({"id":5,"raw":json!({"channel":"export:pdf","args":[]}).to_string()}).to_string();
+    assert!(
+        route(ENTRY, &raw, |id, _, channel, _| {
+            assert_eq!(id, 5);
+            assert_eq!(channel, "export:pdf");
+            Ok(None)
+        })
+        .is_none()
+    );
+    assert!(
+        reply(5, Err("render failed"))
+            .unwrap()
+            .contains("render failed")
     );
 }

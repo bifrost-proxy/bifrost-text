@@ -68,7 +68,7 @@ fn editor(id: &str) -> Option<Action> {
         app.preferences help.about help.shortcuts help.quickStart help.markdownRef
         file.new file.newFromTemplate file.open file.openFolder file.quickOpen file.reopenClosed
         file.clearRecent file.save file.saveAs file.saveAll file.properties file.history file.closeTab
-        file.rename file.import export.html export.htmlPlain export.slides export.text export.again
+        file.rename file.import file.print export.pdf export.html export.htmlPlain export.slides export.text export.again
         edit.undo edit.redo edit.selectWord edit.selectLine edit.selectScope edit.selectBlock
         edit.addCaretAbove edit.addCaretBelow edit.deleteWord edit.deleteLine edit.deleteScope edit.deleteBlock
         edit.moveUp edit.moveDown edit.jumpTop edit.jumpSelection edit.jumpBottom edit.find edit.findNext

@@ -123,12 +123,14 @@ pub fn math_css() -> Result<String, &'static str> {
 pub enum Format {
     Html,
     Text,
+    Pdf,
 }
 
 impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Html => "html",
+            Self::Pdf => "pdf",
             Self::Text => "txt",
         }
     }
@@ -178,6 +180,7 @@ fn options(args: &[Value]) -> Result<(Format, &str), &'static str> {
     {
         Some("html") => Format::Html,
         Some("txt") => Format::Text,
+        Some("pdf") => Format::Pdf,
         _ => return Err(INVALID),
     };
     let base = item["defaultPath"]
@@ -535,6 +538,7 @@ impl Exports {
         let markup;
         let data = match dest.kind {
             Format::Text => data,
+            Format::Pdf => return Err(INVALID),
             Format::Html => {
                 markup = html(data)?;
                 &markup
@@ -567,6 +571,10 @@ impl Exports {
         Ok(&dest.path)
     }
 }
+
+#[cfg(any(windows, test))]
+#[path = "pages.rs"]
+pub mod pages;
 
 #[cfg(test)]
 #[path = "export_tests.rs"]

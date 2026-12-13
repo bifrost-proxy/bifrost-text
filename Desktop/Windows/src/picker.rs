@@ -113,6 +113,7 @@ pub fn export(window: &Window, kind: Format, name: &str) -> Result<Option<PathBu
         let _apartment = Apartment::new()?;
         unsafe {
             let (title, label, spec, ext) = match kind {
+                Format::Pdf => (w!("导出 PDF"), w!("PDF 文档"), w!("*.pdf"), w!("pdf")),
                 Format::Html => (w!("导出 HTML"), w!("HTML 文件"), w!("*.html"), w!("html")),
                 Format::Text => (
                     w!("导出 UTF-8 文本"),
