@@ -112,7 +112,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         self.bridge=bridge
         if coordinator == nil, snapshotOnly, args.contains("--verify-recent-seed"), let path=explicitWorkspace {
             approvedOpenQueue = ["甲目录","乙目录"].map {
-                path.appendingPathComponent($0).appendingPathComponent("同名.md")
+                path.appendingPathComponent($0).appendingPathComponent("project").appendingPathComponent("同名.md")
             }
         }
         if let coordinator { recent=coordinator.recent }
@@ -295,8 +295,8 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             if coordinator == nil { verifyMultipleWindows() }
             return
         }
-        if snapshotOnly && (CommandLine.arguments.contains("--verify-recent-seed") || CommandLine.arguments.contains("--verify-recent-open")) {
-            RecentEvidence.verify(web,menu:menus.menu,reopen:CommandLine.arguments.contains("--verify-recent-open"))
+        if snapshotOnly, let mode=RecentEvidence.Mode.allCases.first(where:{CommandLine.arguments.contains("--verify-recent-"+$0.rawValue)}) {
+            RecentEvidence.verify(web,menu:menus.menu,mode:mode)
             return
         }
         if snapshotOnly && CommandLine.arguments.contains("--verify-desktop-menu") {

@@ -7,6 +7,8 @@ final class RecentDocuments {
         let filename: String
         let parent: String
         let bookmark: Data
+        // Used only for equality on a trusted native rename; never as a grant.
+        let lastPath: String?
     }
     private(set) var entries: [Entry] = []
     private let storage: URL
@@ -35,14 +37,26 @@ final class RecentDocuments {
         return url
     }
 
+    private func identityPath(_ url:URL) -> String {
+        // Resolve only the parent: a successful rename already removed the
+        // old leaf. Finder, Rust and file URLs can spell the parent differently.
+        url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent, isDirectory:false).standardizedFileURL.path
+    }
+
     func record(_ url:URL, replacing old:URL?=nil) {
         let current=url.standardizedFileURL
         guard let data=try? current.bookmarkData(options:[.minimalBookmark]),data.count<=20_000 else {return}
+        let path=identityPath(current)
+        let oldPath=old.map(identityPath)
         entries.removeAll { entry in
-            if let previous=resolve(entry)?.standardizedFileURL,previous==current || previous==old?.standardizedFileURL {return true}
-            return old.map{entry.filename==$0.lastPathComponent && entry.parent==$0.deletingLastPathComponent().lastPathComponent} ?? false
+            if let previous=entry.lastPath, previous==path || previous==oldPath {return true}
+            guard let previous=resolve(entry).map(identityPath) else {return false}
+            return previous==path || previous==oldPath
         }
-        entries.insert(Entry(id:UUID(),filename:current.lastPathComponent,parent:current.deletingLastPathComponent().lastPathComponent,bookmark:data),at:0)
+        let parent=current.deletingLastPathComponent().pathComponents
+            .filter{$0 != "/"}.suffix(2).joined(separator:"/")
+        entries.insert(Entry(id:UUID(),filename:current.lastPathComponent,parent:parent,bookmark:data,lastPath:path),at:0)
         entries=Array(entries.prefix(maximum))
         persist()
     }
