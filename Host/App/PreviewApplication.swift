@@ -71,7 +71,8 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private weak var coordinator: PreviewApplication?
     private var windowID: UUID?
     private var children: [UUID:PreviewApplication] = [:]
-    private var quitQueue: [PreviewApplication] = []
+    private var quitQueue: [PreviewApplication]?
+    private var editorClosed = false
     private var initialSettings: [String:Any]?
     private var appRoot: PreviewApplication { coordinator ?? self }
     private var fullscreenTarget: Bool?
@@ -164,7 +165,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
     }
     @discardableResult private func addWindow(inherit:[String:Any]?,files:[URL]) -> PreviewApplication? {
-        guard let hostWorkspace,children.count<8,
+        guard let hostWorkspace, quitQueue == nil, children.count<8,
               !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") else {return nil}
         let id=UUID()
         let child=PreviewApplication(root,nil,snapshotOnly,hideWindow:hideWindow)
@@ -182,6 +183,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         if !snapshotOnly { menus.activate() }
     }
     func windowWillClose(_ notification:Notification) {
+        editorClosed = true
         if let id=windowID,let coordinator {
             DispatchQueue.main.async { coordinator.children.removeValue(forKey:id) }
         }
@@ -251,7 +253,12 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     func windowDidFailToExitFullScreen(_ window: NSWindow) { relayFullscreen(true) }
     private func requestClose(_ intent:CloseAction) {
         closePending=intent
-        web?.callAsyncJavaScript("return window.__inkoraNativeEvent?.('app:request-close') === true",arguments:[:],in:nil,in:.page) { [weak self] result in
+        guard let web else { finishClose(false); return }
+        if case .quit = intent, let window, window.isMiniaturized {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+        }
+        web.callAsyncJavaScript("return window.__inkoraNativeEvent?.('app:request-close') === true",arguments:[:],in:nil,in:.page) { [weak self] result in
             guard case .success(let value)=result, (value as? Bool)==true else { self?.finishClose(false); return }
         }
     }
@@ -265,19 +272,34 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool {
         if snapshotOnly { return true }
-        if closePending == nil { requestClose(.closeWindow) }
+        if closePending == nil && appRoot.quitQueue == nil { requestClose(.closeWindow) }
         return false
     }
     private func continueQuit(_ confirmed:Bool) {
-        guard confirmed else {quitQueue.removeAll(); NSApp.reply(toApplicationShouldTerminate:false);return}
-        if quitQueue.isEmpty { NSApp.reply(toApplicationShouldTerminate:true) }
-        else { quitQueue.removeFirst().requestClose(.quit) }
+        guard let queue = quitQueue else { return }
+        guard confirmed else {
+            quitQueue = nil
+            NSApp.reply(toApplicationShouldTerminate:false)
+            return
+        }
+        if let next = queue.first {
+            quitQueue = Array(queue.dropFirst())
+            next.requestClose(.quit)
+        } else {
+            quitQueue = nil
+            NSApp.reply(toApplicationShouldTerminate:true)
+        }
+    }
+    private var liveEditorsForQuit: [PreviewApplication] {
+        // A minimized or hidden editor is still open. Closed editors are not,
+        // even if their controller is retained (notably the root controller).
+        ([self] + Array(children.values)).filter { !$0.editorClosed }
     }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         if snapshotOnly { return .terminateNow }
-        let active=([self]+Array(children.values)).filter{$0.window?.isVisible==true}
+        let active = liveEditorsForQuit
+        guard quitQueue == nil, active.allSatisfy({ $0.closePending == nil }) else { return .terminateCancel }
         if active.isEmpty { return .terminateNow }
-        guard quitQueue.isEmpty,active.allSatisfy({$0.closePending==nil}) else { return .terminateCancel }
         quitQueue=active
         DispatchQueue.main.async { self.continueQuit(true) }
         return .terminateLater
@@ -336,7 +358,15 @@ extension PreviewApplication {
                 guard let zoom=find("view.zoomIn",child.menus.menu),let action=zoom.action,
                       NSApp.sendAction(action,to:zoom.target,from:zoom) else { throw NSError(domain:"Child Zoom action",code:1) }
                 try await until("zoom routed to wrong window") { abs(child.web.pageZoom-1.1)<0.01 && abs(self.web.pageZoom-1)<0.01 }
-                print("MAC_MULTI_WINDOW_OK editor-workspaces-isolated menu-routed-to-child")
+                guard !window.isVisible, !child.window.isVisible,
+                      liveEditorsForQuit.count == 2, liveEditorsForQuit.contains(where: { $0 === child }) else {
+                    throw NSError(domain:"Hidden live editor missing from Quit roster",code:1)
+                }
+                child.window.close()
+                guard liveEditorsForQuit.count == 1, liveEditorsForQuit.first === self else {
+                    throw NSError(domain:"Closed editor retained in Quit roster",code:1)
+                }
+                print("MAC_MULTI_WINDOW_OK editor-workspaces-isolated menu-routed-to-child quit-roster-hidden-and-closed")
                 fflush(stdout);NSApp.terminate(nil)
             } catch { previewFail("Multi-window evidence: \(error)") }
         }
