@@ -31,5 +31,8 @@ identify comparison sources and do not establish the original dependency lock.
 | Newsreader | 6 | @fontsource-variable/newsreader@5.3.1 | [OFL 1.1](licenses/Newsreader-OFL.txt) |
 
 The repository MIT license covers Bdoc's own code. Embedded third-party
-notices are preserved in the snapshot. The complete dependency inventory
-and consolidated `WebAssets/NOTICE` for release packages remain pending.
+notices are preserved in the snapshot. Both packages include the consolidated
+[NOTICE](NOTICE) for the Web UI, fonts, native dependencies and WebView2
+loader. Update it alongside changes to these inputs. The npm versions
+identify sources of license texts because the original frontend lockfile
+was unavailable.

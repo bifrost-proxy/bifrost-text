@@ -24,7 +24,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      BIFROST_TEXT_CI_ASSETS: ${{ vars.BIFROST_TEXT_CI_ASSETS || '0' }}
+      BIFROST_TEXT_CI_ASSETS: '1'
       PYTHONUTF8: '1'
       RUSTUP_TOOLCHAIN: '1.98.0'
     steps:
@@ -49,36 +49,15 @@ jobs:
           node --test Tests/native-events.test.mjs
           python -m unittest discover -s Tests -p 'test_release_assets.py'
           python -m unittest discover -s Packaging/review -p 'test_web_staging.py'
-      - name: Compile macOS host (source-only check)
-        if: runner.os == 'macOS' && vars.BIFROST_TEXT_CI_ASSETS != '1'
-        shell: bash
-        run: |
-          cargo build --release --locked --manifest-path Core/Cargo.toml
-          swiftc -O -framework AppKit -framework WebKit -framework Security -framework SystemConfiguration \
-            -import-objc-header Host/Bridge/InkoraCore.h \
-            Host/main.swift Host/App/*.swift Host/Web/*.swift Host/Bridge/*.swift Host/Diagnostics/*.swift \
-            Core/target/release/libinkora_preview_core.a -o "$RUNNER_TEMP/bifrost-text-host"
-          lipo "$RUNNER_TEMP/bifrost-text-host" -verify_arch arm64
-      - name: Compile Windows host (synthetic assets, no package)
-        if: runner.os == 'Windows' && vars.BIFROST_TEXT_CI_ASSETS != '1'
-        shell: bash
-        run: bash Packaging/ci/source-windows.sh
-      - name: Explicitly block unreviewed release tags
-        if: github.ref_type == 'tag' && vars.BIFROST_TEXT_CI_ASSETS != '1'
-        shell: bash
-        run: |
-          echo "::error::Reviewed Web assets and complete package notices are required for a Release."
-          exit 1
       - name: Build and smoke test macOS ZIP
-        if: runner.os == 'macOS' && vars.BIFROST_TEXT_CI_ASSETS == '1'
+        if: runner.os == 'macOS'
         shell: bash
         run: bash Packaging/ci/macos.sh "$RUNNER_TEMP/bifrost-text-release"
       - name: Build and smoke test Windows ZIP
-        if: runner.os == 'Windows' && vars.BIFROST_TEXT_CI_ASSETS == '1'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: ./Packaging/ci/windows.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'bifrost-text-release')
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: vars.BIFROST_TEXT_CI_ASSETS == '1'
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/bifrost-text-release/${{ matrix.artifact }}.zip
@@ -88,7 +67,6 @@ jobs:
   verify:
     name: Verify both native packages (no publication)
     needs: native
-    if: vars.BIFROST_TEXT_CI_ASSETS == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

@@ -13,6 +13,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CheckoutAssets(unittest.TestCase):
+    def test_package_notices(self):
+        with tempfile.TemporaryDirectory() as temp:
+            resources = Path(temp)
+            subprocess.run([sys.executable, str(ROOT / "Packaging/stage-web.py"),
+                            str(resources / "Web")], check=True,
+                           env=dict(os.environ, BIFROST_TEXT_CI_ASSETS="1"))
+            for source in (ROOT / "LICENSE", ROOT / "WebAssets/NOTICE"):
+                self.assertEqual((resources / source.name).read_bytes(),
+                                 source.read_bytes().replace(b"\r\n", b"\n"))
+            notice = (resources / "NOTICE").read_text(encoding="utf-8")
+            for font in (ROOT / "WebAssets/licenses").glob("*-OFL.txt"):
+                text = font.read_text(encoding="utf-8")
+                self.assertIn("\n".join(line.rstrip() for line in text.splitlines()).strip(), notice)
+            self.assertIn("WebView2LoaderStatic", notice)
+
     def test_preview_from_checkout(self):
         env = os.environ.copy()
         env.pop("BIFROST_TEXT_CI_ASSETS", None)

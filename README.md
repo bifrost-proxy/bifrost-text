@@ -17,11 +17,11 @@ For Windows, see the [WebView2 build and test instructions](Desktop/Windows/READ
 
 ## CI and releases
 
-- macOS and Windows CI verify the Web snapshot and run the locked Rust tests,
-  JS bridge checks, release guard tests and native host builds. The default
-  Windows compile check links synthetic assets and uploads no app.
-- Package and UI smoke tests require a complete release notice and review. Both
-  checks must pass before a matching version tag can publish a Release.
+- macOS and Windows CI verify the Web snapshot, build native ZIPs and run
+  editor and folder tests against the extracted applications. The
+  `verified-packages` artifact contains both ZIPs, LICENSE, NOTICE and SHA256SUMS.txt.
+- [Tag releases](.github/workflows/README.md) require both platforms to pass,
+  a tag matching `VERSION` and a commit in main's history.
 - Windows uses the system's Evergreen WebView2 Runtime. The Rust bindings and
   Microsoft SDK loader retain their respective terms. The loader is not
   committed here; the build resolves dependencies from their original sources.
