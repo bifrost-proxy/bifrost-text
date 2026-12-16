@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           node --test Tests/native-events.test.mjs
-          python -m unittest discover -s Tests -p 'test_release_assets.py'
+          python -m unittest discover -s Tests -p 'test_*.py'
           python -m unittest discover -s Packaging/review -p 'test_web_staging.py'
       - name: Build and smoke test macOS ZIP
         if: runner.os == 'macOS'
