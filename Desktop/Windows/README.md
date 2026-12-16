@@ -1,9 +1,9 @@
 # Windows offline preview
 
-This is a **private diagnostic host**, not a Windows release. It requires
-reviewed web assets in CI. The preview can edit synthetic documents
-in the shared Rust core. It can browse/search folders explicitly selected with
-the native picker, but cannot write their files.
+For downloads and installation, see the [Bdoc README](../../README.md).
+The Windows host can edit the built-in sample document using the shared Rust
+core. It can browse and search folders selected with the native picker,
+but cannot write their files.
 
 ## Verify
 
@@ -63,10 +63,6 @@ at archive root.
   subject to read/list access and Windows handle support. UNC, mapped drives,
   substituted roots, reparse points, cloud placeholders, and hard-linked files
   are not permitted. Search and editing of synthetic previews remain separate.
-- Do not wire this preview to a release workflow. The real Windows picker,
-  packaged WebView2 runtime, canceled and stale in-flight search behavior,
-  and editing/saving/reopening files from a selected folder are not certified.
-  At minimum, a future release gate must verify search, open the intended hit,
-  edit, save, quit, restart, and verify both exact original LF/CRLF byte
-  conventions in the resulting files. Record candidate SHA, runner
-  architecture and tested ZIP digest.
+- Native CI tests the extracted ZIP using a synthetic folder provider and
+  an installed WebView2 runtime. Check the interactive file picker manually.
+  Editing files in a selected folder is outside the current feature set.
