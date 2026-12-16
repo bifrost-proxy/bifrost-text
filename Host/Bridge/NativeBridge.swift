@@ -12,6 +12,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     var recentChanged: ((Bool) -> Void)?
     private lazy var pasteboard: NSPasteboard = CommandLine.arguments.contains("--snapshot-only")
         ? NSPasteboard.withUniqueName() : .general
+    // Only supplied by the extracted-package test, never by renderer input.
+    var importFixture: (input: URL, output: URL, reopen: Bool)?
     var desktopNewWindow: (([URL]) -> Bool)?
     var desktopClose: ((Bool) -> Void)?
     var desktopThemeList: ((Any) -> Void)?
@@ -216,6 +218,16 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:id)])
                 respond(NSNull(),replyHandler);return
+            case "dialog:openFiles" where importFixture != nil:
+                guard let fixture = importFixture,
+                      let args = request["args"] as? [Any], args.count <= 1,
+                      (((args.first as? [String:Any])?["import"] as? Bool) == true) != fixture.reopen else {
+                    replyHandler(nil,"Unexpected synthetic Open / Import request"); return
+                }
+                do {
+                    respond([try grant(fixture.reopen ? fixture.output : fixture.input, mayCreate:false)],replyHandler)
+                } catch { replyHandler(nil,error.localizedDescription) }
+                return
             case "dialog:openFiles" where !CommandLine.arguments.contains("--snapshot-only"):
                 picker.chooseOpen { urls in
                     do {
@@ -235,6 +247,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                     do { self.respond(try self.grantFolder(url),replyHandler) }
                     catch { replyHandler(nil,error.localizedDescription) }
                 }
+                return
+            case "dialog:save" where importFixture?.reopen == false:
+                guard let fixture = importFixture else { return }
+                do { respond(try grant(fixture.output, mayCreate:true),replyHandler) }
+                catch { replyHandler(nil,error.localizedDescription) }
                 return
             case "dialog:save" where !CommandLine.arguments.contains("--snapshot-only"):
                 picker.chooseSave { url in

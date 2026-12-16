@@ -298,7 +298,7 @@ fn picker_authority_is_native_and_cancel_never_selects_demo() {
     let mut core = bridge::open(&workspace.join("state")).unwrap();
     let file = workspace.join("合成.md");
     let target = workspace.join("保存.md");
-    std::fs::write(&file, "# Hello").unwrap();
+    std::fs::write(&file, "# 中文导入").unwrap();
     assert_eq!(
         bridge::select(&mut core, Pick::Open, &[], |_| Ok(vec![])).unwrap(),
         json!([])
@@ -320,7 +320,11 @@ fn picker_authority_is_native_and_cancel_never_selects_demo() {
     assert_eq!(
         core.call(&json!({"channel":"import:file","args":[approved[0]]}))
             .unwrap(),
-        "# Hello"
+        json!({"kind":"markdown","text":"# 中文导入"})
+    );
+    assert!(
+        core.call(&json!({"channel":"import:file","args":[target]}))
+            .is_err()
     );
     assert!(
         core.call(&json!({"channel":"fs:write","args":[target,"forbidden"]}))
@@ -332,7 +336,7 @@ fn picker_authority_is_native_and_cancel_never_selects_demo() {
     core.call(&json!({"channel":"fs:write","args":[selected,"# Saved"]}))
         .unwrap();
     assert_eq!(std::fs::read_to_string(target).unwrap(), "# Saved");
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "# Hello");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "# 中文导入");
     std::fs::remove_dir_all(workspace).unwrap();
 }
 

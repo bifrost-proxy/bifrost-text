@@ -111,6 +111,12 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             catch { previewFail("Test folder grant failed: \(error.localizedDescription)") }
         }
         self.bridge=bridge
+        if coordinator == nil, snapshotOnly, let path=explicitWorkspace,
+           args.contains("--verify-import") || args.contains("--verify-import-reopen") {
+            bridge.importFixture = (path.appendingPathComponent("中文 导入.md"),
+                                    path.appendingPathComponent("中文 另存.md"),
+                                    args.contains("--verify-import-reopen"))
+        }
         if coordinator == nil, snapshotOnly, args.contains("--verify-recent-seed"), let path=explicitWorkspace {
             approvedOpenQueue = ["甲目录","乙目录"].map {
                 path.appendingPathComponent($0).appendingPathComponent("project").appendingPathComponent("同名.md")
@@ -319,6 +325,11 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
         if snapshotOnly, let mode=RecentEvidence.Mode.allCases.first(where:{CommandLine.arguments.contains("--verify-recent-"+$0.rawValue)}) {
             RecentEvidence.verify(web,menu:menus.menu,mode:mode)
+            return
+        }
+        if snapshotOnly && (CommandLine.arguments.contains("--verify-import") || CommandLine.arguments.contains("--verify-import-reopen")) {
+            DesktopMenuEvidence.verifyImport(web, window:window, menu:menus.menu,
+                                             reopen:CommandLine.arguments.contains("--verify-import-reopen"))
             return
         }
         if snapshotOnly && CommandLine.arguments.contains("--verify-desktop-menu") {

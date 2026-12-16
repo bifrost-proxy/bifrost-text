@@ -32,6 +32,7 @@ const PROTOCOL_ENTRY: &str = "bifrost://localhost/index.html";
 #[derive(Clone, Copy)]
 enum Smoke {
     Editor { reopen: bool },
+    Import { reopen: bool },
     Folder,
 }
 
@@ -54,11 +55,12 @@ fn profile() -> Result<Profile, Box<dyn std::error::Error>> {
             if matches!(
                 mode.as_str(),
                 "--smoke-edit" | "--smoke-reopen" | "--smoke-folder"
+                    | "--smoke-import" | "--smoke-import-reopen"
             ) && id.len() == 32
                 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
         {
             let path = env::temp_dir().join(format!("bifrost-text-smoke-{id}"));
-            let reopen = mode == "--smoke-reopen";
+            let reopen = matches!(mode.as_str(), "--smoke-reopen" | "--smoke-import-reopen");
             if !reopen {
                 fs::create_dir(&path)?;
             } else if !path.join("state/workspace-v1.json").is_file() {
@@ -68,6 +70,8 @@ fn profile() -> Result<Profile, Box<dyn std::error::Error>> {
                 path,
                 smoke: Some(if mode == "--smoke-folder" {
                     Smoke::Folder
+                } else if mode.starts_with("--smoke-import") {
+                    Smoke::Import { reopen }
                 } else {
                     Smoke::Editor { reopen }
                 }),
@@ -147,6 +151,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(Smoke::Folder) => Some(seed_folder(&profile.path)?),
         _ => None,
     };
+    let import_source = profile.path.join("中文 导入.md");
+    let import_output = profile.path.join("中文 另存.md");
+    if matches!(profile.smoke, Some(Smoke::Import { reopen: false })) {
+        fs::write(&import_source, "# 中文导入\n\n**原始段落**\n")?;
+    }
     let mut core = bridge::open(&profile.path.join("state"))?;
     let mut context = WebContext::new(Some(profile.path.join("webview")));
     let events = EventLoopBuilder::<HostEvent>::with_user_event().build();
@@ -167,6 +176,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let smoke = match mode {
             Smoke::Editor { reopen } => format!("({})({reopen})", include_str!("smoke.js")),
             Smoke::Folder => format!("({})()", include_str!("folder_smoke.js")),
+            Smoke::Import { reopen } => {
+                format!("({})({reopen})", include_str!("import_smoke.js"))
+            }
         };
         builder = builder.with_initialization_script_for_main_only(smoke, true);
     }
@@ -262,6 +274,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         (mode, id),
                         (Smoke::Editor { reopen: false }, "file.save")
                             | (Smoke::Folder, "file.openFolder" | "edit.findInFolder")
+                            | (Smoke::Import { reopen: false }, "file.import" | "file.saveAs")
+                            | (Smoke::Import { reopen: true }, "file.open")
                     ) || !menu.smoke(id)
                     {
                         eprintln!("Native menu smoke command unavailable");
@@ -284,9 +298,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 && saved.is_ok_and(|v| v["content"] == expected["markdown"])
                         }
                         Smoke::Folder => report == "true",
+                        Smoke::Import { .. } => {
+                            report == "true"
+                                && fs::read_to_string(&import_source).is_ok_and(|value| {
+                                    value == "# 中文导入\n\n**原始段落**\n"
+                                })
+                                && fs::read_to_string(&import_output).is_ok_and(|value| {
+                                    value.contains("# 中文导入") && value.contains("可编辑标记")
+                                })
+                        }
                     };
                     if !ok {
                         eprintln!("Native smoke did not reach its expected state");
+                        if matches!(mode, Smoke::Import { .. }) {
+                            eprintln!("Synthetic import diagnostic: {report}");
+                        }
                     }
                     *flow = ControlFlow::ExitWithCode(if ok { 0 } else { 3 });
                     return;
@@ -385,6 +411,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     match profile.smoke {
                                         Some(Smoke::Folder) if kind == Pick::Folder => {
                                             Ok(synthetic_folder.clone().into_iter().collect())
+                                        }
+                                        Some(Smoke::Import { reopen: false })
+                                            if kind == Pick::Open
+                                                && first["import"].as_bool() == Some(true) =>
+                                        {
+                                            Ok(vec![import_source.clone()])
+                                        }
+                                        Some(Smoke::Import { reopen: true })
+                                            if kind == Pick::Open
+                                                && first["import"].as_bool() != Some(true) =>
+                                        {
+                                            Ok(vec![import_output.clone()])
+                                        }
+                                        Some(Smoke::Import { reopen: false }) if kind == Pick::Save => {
+                                            Ok(vec![import_output.clone()])
                                         }
                                         Some(_) => Ok(vec![]),
                                         None => crate::picker::choose(&window, kind),

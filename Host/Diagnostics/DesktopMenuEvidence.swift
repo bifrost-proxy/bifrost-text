@@ -22,6 +22,50 @@ import WebKit
             } catch { previewFail("Desktop menu evidence: \(error)") }
         }
     }
+    static func verifyImport(_ web: WKWebView, window: NSWindow, menu: NSMenu, reopen: Bool) {
+        let evidence = DesktopMenuEvidence(web,window,menu)
+        Task { @MainActor in
+            do {
+                try await evidence.checkImport(reopen: reopen)
+                print("MAC_IMPORT_OK reopen=\(reopen)")
+                fflush(stdout)
+                NSApp.terminate(nil)
+            } catch { previewFail("Synthetic Import: \(error)") }
+        }
+    }
+    private func checkImport(reopen: Bool) async throws {
+        let command = reopen ? "file.open" : "file.import"
+        try await until("Import / Open menu not ready") { self.entry(command)?.isEnabled == true }
+        try press(command)
+        try await until("Chinese Markdown not editable") {
+            try await self.js(#"document.querySelector('.ProseMirror[contenteditable=true] h1')?.textContent === '中文导入' && document.querySelector('.ProseMirror strong')?.textContent.includes('原始段落') === true"#)
+        }
+        if reopen {
+            try require(try await js(#"document.querySelector('.ProseMirror')?.textContent.includes('可编辑标记') === true"#),
+                        "Save As content not reopened")
+            return
+        }
+        let changed = try await web.callAsyncJavaScript("""
+            const editor = document.querySelector('.ProseMirror[contenteditable=true]');
+            const p = editor.querySelector('p');
+            editor.focus();
+            const range = document.createRange();
+            range.selectNodeContents(p);
+            range.collapse(false);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            return document.execCommand('insertText', false, '可编辑标记');
+        """, arguments:[:], in:nil, contentWorld:.page)
+        try require(changed as? Bool == true, "Could not edit imported Markdown")
+        try await until("Editor did not update") {
+            try await self.js(#"document.querySelector('.ProseMirror')?.textContent.includes('可编辑标记') === true"#)
+        }
+        try press("file.saveAs")
+        try await until("Save As did not update the active tab") {
+            try await self.js(#"document.querySelector('.tab.is-active')?.textContent.includes('中文 另存.md') === true"#)
+        }
+    }
     private func entry(_ id:String,_ arg:String?=nil,in group:NSMenu?=nil)->NSMenuItem? {
         let wanted=arg.map{[id,$0]} ?? [id]
         for item in (group ?? menu).items {

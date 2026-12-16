@@ -447,7 +447,7 @@ fn chosen_file_rename_transfers_grant_and_never_overwrites() {
     assert!(call(&mut c, "fs:write", json!([id, "no"])).is_err());
     assert_eq!(
         call(&mut c, "import:file", json!([new])).unwrap(),
-        "# old\n"
+        json!({"kind":"markdown","text":"# old\n"})
     );
     call(&mut c, "fs:write", json!([new, "# next\n"])).unwrap();
     assert_eq!(std::fs::read(&dst).unwrap(), b"\xef\xbb\xbf# next\r\n");

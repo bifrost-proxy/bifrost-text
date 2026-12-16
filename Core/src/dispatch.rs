@@ -103,7 +103,10 @@ impl Core {
                 "fs:read" => return self.local.read(first),
                 "fs:stat" => return self.local.stat(first),
                 "fs:rename" => return self.local.rename(first, second),
-                "import:file" => return Ok(self.local.read(first)?["content"].clone()),
+                "import:file" => {
+                    let local = self.local.read(first)?;
+                    return Ok(json!({"kind":"markdown","text":local["content"]}));
+                }
                 "fs:write" => {
                     return self
                         .local

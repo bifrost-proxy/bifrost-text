@@ -76,6 +76,11 @@ def smoke_extracted_zip(directory, env):
         subprocess.run([extracted / executable.name, mode, token], cwd=extracted,
                        env=child, check=True, timeout=75)
         print(f"{mode} passed", flush=True)
+    import_token = uuid.uuid4().hex
+    for mode in ("--smoke-import", "--smoke-import-reopen"):
+        subprocess.run([extracted / executable.name, mode, import_token], cwd=extracted,
+                       env=child, check=True, timeout=75)
+        print(f"{mode} passed", flush=True)
     folder = directory / f"bifrost-text-smoke-{token}" / "中文 笔记"
     for rel, expected in {
         "one/notes.md": b"# first note\nfixture-token\n",
