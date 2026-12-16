@@ -1,4 +1,4 @@
-"""Exercise only synthetic inputs; no recovered code or app execution."""
+"""Check Web staging without executing the staged JavaScript."""
 import hashlib
 import json
 import os
@@ -10,6 +10,21 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class CheckoutAssets(unittest.TestCase):
+    def test_preview_from_checkout(self):
+        env = os.environ.copy()
+        env.pop("BIFROST_TEXT_CI_ASSETS", None)
+        env.pop("INKORA_READABLE_WEB", None)
+        with tempfile.TemporaryDirectory() as temp:
+            web = Path(temp) / "Web"
+            subprocess.run([sys.executable, str(ROOT / "Packaging/stage-web.py"), str(web)],
+                           env=env, check=True)
+            self.assertIn("bridge/startup.mjs", (web / "index.html").read_text(encoding="utf-8"))
+            bundle = (web / "assets/index-Duzg9UqK.js").read_text(encoding="utf-8")
+            self.assertIn("function sameSearch(", bundle)
+            self.assertTrue((web.parent / "licenses/KaTeX-Fonts-OFL.txt").is_file())
 
 
 class WebStaging(unittest.TestCase):
@@ -67,6 +82,11 @@ class WebStaging(unittest.TestCase):
     def test_changed_text(self):
         (self.base / "readable/index.html").write_bytes(b"different")
         self.assertIn("Unreviewed or changed", self.run_stage().stderr)
+        self.assertFalse(self.web.exists())
+
+    def test_release_requires_notice(self):
+        (self.base / "NOTICE").unlink()
+        self.assertIn("Missing release license or notices: NOTICE", self.run_stage().stderr)
         self.assertFalse(self.web.exists())
 
     def test_extra_file(self):

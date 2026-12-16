@@ -37,10 +37,11 @@ A failed report, premature close,
 or timeout fails the test. The command records package SHA-256, architecture,
 and GITHUB_SHA when available. No release ZIP is retained. The compiled private
 binary under target/x86_64-pc-windows-msvc/release contains staged assets;
-do not publish the binary, target tree, or local Web inputs.
+keep the binary and target tree local. The preview uses the pinned
+[Web UI snapshot](../../WebAssets/README.md) in this checkout.
 
 In CI set BIFROST_TEXT_CI_ASSETS=1. An absent license, notice, or reviewed
-web tree must fail staging; the local recovery directory is not a CI input.
+web tree must fail release staging.
 The CI-mode diagnostic ZIP contains bifrost-text.exe, LICENSE, and NOTICE
 at archive root.
 
