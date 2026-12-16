@@ -1,8 +1,8 @@
 # Windows offline preview
 
-This is a **private diagnostic host**, not a Windows release. It requires
-reviewed web assets in CI. The preview edits synthetic documents and
-Markdown/text files explicitly granted by the native Open / Save As dialogs.
+For downloads and installation, see the [Bdoc README](../../README.md).
+This preview edits synthetic documents and Markdown/text files explicitly
+granted by the native Open / Save As dialogs.
 Folder browsing and search stay read-only. The native Recent submenu only
 lists files from this session, not paths supplied by the renderer.
 
@@ -14,8 +14,8 @@ Windows caption sits above the WebView to keep native hit targets accessible.
 The export menu supports styled and unstyled HTML, self-contained slides,
 UTF-8 plain text, and Export Again in the same window. It asks for a separate
 save location, rejects changed destinations, and can show the result in
-Explorer. The application does not auto-launch exported HTML. PDF and
-Print are not implemented by this Windows host.
+Explorer. The application does not auto-launch exported HTML. PDF export uses
+WebView2. Interactive printing opens the system print dialog.
 
 ## Verify
 
@@ -51,13 +51,13 @@ roles, close/cancel, DPI changes, and the system file dialogs still need a
 manual Windows pass.
 A failed report, premature close,
 or timeout fails the test. The command records package SHA-256, architecture,
-and GITHUB_SHA when available. No release ZIP is retained. The compiled private
-binary under target/x86_64-pc-windows-msvc/release contains staged assets;
-do not publish the binary, target tree, or local Web inputs.
+and GITHUB_SHA when available. The default invocation retains no ZIP. With `--native --output DIR`, CI
+copies the tested ZIP to that directory after all smoke checks pass. The preview uses the pinned
+[Web UI snapshot](../../WebAssets/README.md) in this checkout.
 
 In CI set BIFROST_TEXT_CI_ASSETS=1. An absent license, notice, or reviewed
-web tree must fail staging; the local recovery directory is not a CI input.
-The CI-mode diagnostic ZIP contains bifrost-text.exe, LICENSE, and NOTICE
+web tree must fail release staging.
+The CI-mode diagnostic ZIP contains bifrost-text.exe, VERSION, LICENSE, and NOTICE
 at archive root.
 
 ## Boundaries
@@ -70,7 +70,8 @@ at archive root.
   WebView2 runtime itself.
 - Manual launch uses LOCALAPPDATA/BifrostText/offline-preview. Diagnostics
   use a random temporary workspace and never opt into a user's live profile.
-  Save before closing: native unsaved-changes handling is not implemented.
+  Close requests are forwarded to the editor for confirmation. Save before
+  closing and verify cancellation interactively.
 - Folder authorization exists only in memory and only as a directory
   handle, returned from a native picker or the isolated smoke path. The
   renderer may request the native picker but cannot pass a filesystem path.
@@ -78,10 +79,6 @@ at archive root.
   subject to read/list access and Windows handle support. UNC, mapped drives,
   substituted roots, reparse points, cloud placeholders, and hard-linked files
   are not permitted. Search and editing of synthetic previews remain separate.
-- Do not wire this preview to a release workflow. The real Windows picker,
-  packaged WebView2 runtime, canceled and stale in-flight search behavior,
-  and editing/saving/reopening files from a selected folder are not certified.
-  At minimum, a future release gate must verify search, open the intended hit,
-  edit, save, quit, restart, and verify both exact original LF/CRLF byte
-  conventions in the resulting files. Record candidate SHA, runner
-  architecture and tested ZIP digest.
+- Native CI tests the extracted ZIP using a synthetic folder provider and
+  an installed WebView2 runtime. Check the interactive file picker manually.
+  Editing files in a selected folder is outside the current feature set.

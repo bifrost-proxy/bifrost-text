@@ -10,7 +10,7 @@ from search_context import apply as patch_search
 
 
 def checked_web_inputs(base):
-    """CI uses only reviewed, pinned bytes, never arbitrary files from the tree."""
+    """Use only pinned bytes from the checkout for both previews and releases."""
     manifest = json.loads((base / 'manifest.json').read_text(encoding='utf-8'))
     expected = {'dist': {}, 'readable': {}}
     seen = set()
@@ -45,15 +45,14 @@ def checked_web_inputs(base):
 
 root = Path(__file__).resolve().parents[1]
 web = Path(sys.argv[1])
+base = root / 'WebAssets'
+if base.is_symlink() or (base / 'manifest.json').is_symlink():
+    raise SystemExit('Web assets cannot use symlinked roots or manifests')
+for required in ('dist/index.html', 'manifest.json', 'readable/index.html'):
+    if not (base / required).is_file():
+        raise SystemExit(f'Missing Web input: {required}')
+manifest = checked_web_inputs(base)
 if os.environ.get('BIFROST_TEXT_CI_ASSETS') == '1':
-    # CI may consume only the reviewed assets explicitly placed in a clean checkout.
-    base = root / 'WebAssets'
-    if base.is_symlink() or (base / 'manifest.json').is_symlink():
-        raise SystemExit('CI Web assets cannot use symlinked roots or manifests')
-    for required in ('NOTICE', 'dist/index.html', 'manifest.json', 'readable/index.html'):
-        if not (base / required).is_file():
-            raise SystemExit(f'CI Web assets are not yet prepared: {required}')
-    manifest = checked_web_inputs(base)
     # Ship the reviewed texts outside the Web root, before macOS ad-hoc signing.
     # The same Git text files can be checked out with CRLF on Windows.
     for source in (root / 'LICENSE', base / 'NOTICE'):
@@ -61,12 +60,10 @@ if os.environ.get('BIFROST_TEXT_CI_ASSETS') == '1':
             raise SystemExit(f'Missing release license or notices: {source.name}')
         web.parent.mkdir(parents=True, exist_ok=True)
         (web.parent / source.name).write_bytes(source.read_bytes().replace(b'\r\n', b'\n'))
-else:
-    base = root.parent / 'web'
-    if os.environ.get('INKORA_READABLE_WEB') == '1':
-        manifest = json.loads((root.parent / 'evidence' / 'frontend-assets.json').read_text())
+elif (base / 'licenses').is_dir():
+    shutil.copytree(base / 'licenses', web.parent / 'licenses', dirs_exist_ok=True)
 shutil.copytree(base / 'dist', web, dirs_exist_ok=True)
-if os.environ.get('INKORA_READABLE_WEB') == '1':
+if os.environ.get('INKORA_READABLE_WEB', '1') == '1':
     # Overlay only text resources known to the original manifest.
     recovered = base / 'readable'
     for item in manifest:

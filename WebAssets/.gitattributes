@@ -1,0 +1,4 @@
+# Preserve pinned vendor bytes, including whitespace inside JS templates.
+dist/** -text -whitespace linguist-vendored
+readable/** -text -whitespace linguist-vendored
+licenses/** -text -whitespace

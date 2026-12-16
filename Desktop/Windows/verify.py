@@ -1,5 +1,6 @@
 """Validate a Windows preview; stage the exact checked ZIP only in reviewed-asset CI mode."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import zipfile
 
@@ -18,6 +20,25 @@ TARGET = "x86_64-pc-windows-msvc"
 
 def run(*args, env=None, timeout=None):
     subprocess.run(args, cwd=HERE, check=True, env=env, timeout=timeout)
+
+
+@contextmanager
+def verification_directory():
+    directory = Path(tempfile.mkdtemp(prefix="bifrost-text-"))
+    try:
+        yield directory
+    finally:
+        # WebView2 subprocesses can still be writing profile logs after the
+        # editor exits. Retry sharing violations and non-empty directories.
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                shutil.rmtree(directory)
+                break
+            except OSError as error:
+                if getattr(error, "winerror", None) not in (32, 145) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
 
 
 def smoke_extracted_zip(directory, env):
@@ -78,8 +99,7 @@ def main():
         cli.error("--native requires an x64 Windows runner")
     if os.environ.get("CI") and os.environ.get("BIFROST_TEXT_CI_ASSETS") != "1":
         cli.error("CI must use reviewed WebAssets")
-    with tempfile.TemporaryDirectory(prefix="bifrost-text-") as tmp:
-        directory = Path(tmp)
+    with verification_directory() as directory:
         web = directory / "Web"
         env = {
             **os.environ,
