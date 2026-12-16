@@ -74,6 +74,8 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var quitQueue: [PreviewApplication]?
     private var editorClosed = false
     private var initialSettings: [String:Any]?
+    private var lockedRestoreBridge: NativeBridge?
+    private var attemptedChildRecovery = false
     private var appRoot: PreviewApplication { coordinator ?? self }
     private var fullscreenTarget: Bool?
     var window: NSWindow!
@@ -98,7 +100,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             .appendingPathComponent("bifrost-text Review", isDirectory: true)
         let workspace = hostWorkspace ?? explicitWorkspace ?? (snapshotOnly ? nil : isolatedWorkspace)
         hostWorkspace=workspace
-        guard let bridge = NativeBridge(fixture: root.appendingPathComponent("fixture.json"), workspace: workspace, settings:initialSettings) else {
+        guard let bridge = lockedRestoreBridge ?? NativeBridge(fixture: root.appendingPathComponent("fixture.json"), workspace: workspace, settings:initialSettings) else {
             previewFail("Rust core could not load the synthetic fixture")
         }
         if coordinator == nil, snapshotOnly, let i = args.firstIndex(of:"--file-fixture"), i+1 < args.count {
@@ -111,6 +113,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             catch { previewFail("Test folder grant failed: \(error.localizedDescription)") }
         }
         self.bridge=bridge
+        lockedRestoreBridge = nil
         if coordinator == nil, snapshotOnly, let path=explicitWorkspace,
            args.contains("--verify-import") || args.contains("--verify-import-reopen") {
             bridge.importFixture = (path.appendingPathComponent("中文 导入.md"),
@@ -170,20 +173,58 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             }
         }
     }
-    @discardableResult private func addWindow(inherit:[String:Any]?,files:[URL]) -> PreviewApplication? {
-        guard let hostWorkspace, quitQueue == nil, children.count<8,
-              !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") else {return nil}
-        let id=UUID()
+    private var windowDirectory: URL? {
+        guard let workspace = hostWorkspace?.resolvingSymlinksInPath() else { return nil }
+        let folder = workspace.appendingPathComponent("windows",isDirectory:true)
+        guard folder.resolvingSymlinksInPath().path == folder.path else { return nil }
+        return folder
+    }
+    @discardableResult private func addWindow(inherit:[String:Any]?,files:[URL],
+                                              id:UUID = UUID(), recovered: (URL, NativeBridge)? = nil) -> PreviewApplication? {
+        guard let windowDirectory, quitQueue == nil, children.count<8, children[id] == nil,
+              !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") ||
+              CommandLine.arguments.contains("--verify-child-draft-seed") ||
+              CommandLine.arguments.contains("--verify-child-draft-restore") else { return nil }
         let child=PreviewApplication(root,nil,snapshotOnly,hideWindow:hideWindow)
         child.coordinator=self
         child.windowID=id
         child.initialSettings=inherit
         child.approvedOpenQueue=files
-        child.hostWorkspace=hostWorkspace.appendingPathComponent("windows",isDirectory:true)
-            .appendingPathComponent(id.uuidString,isDirectory:true)
+        child.hostWorkspace=recovered?.0 ?? windowDirectory.appendingPathComponent(id.uuidString,isDirectory:true)
+        child.lockedRestoreBridge=recovered?.1
         children[id]=child
         child.applicationDidFinishLaunching(Notification(name:NSApplication.didFinishLaunchingNotification))
         return child
+    }
+    private func restoreChildWindows() {
+        guard coordinator == nil, !attemptedChildRecovery else { return }
+        attemptedChildRecovery = true
+        guard let general = bridge?.currentSettings()?["general"] as? [String:Any],
+              general["onLaunch"] as? String == "restore",
+              general["recoverDrafts"] as? Bool == true,
+              let parent = windowDirectory else { return }
+        let fs = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey,.isSymbolicLinkKey]
+        guard let entries = try? fs.contentsOfDirectory(at:parent, includingPropertiesForKeys:Array(keys),
+                                                        options:[.skipsHiddenFiles]) else { return }
+        let candidates: [(UUID, URL, Date)] = entries.compactMap { url in
+            guard let id = UUID(uuidString:url.lastPathComponent), id.uuidString == url.lastPathComponent,
+                  let type = try? url.resourceValues(forKeys:keys),
+                  type.isDirectory == true, type.isSymbolicLink != true,
+                  url.resolvingSymlinksInPath().deletingLastPathComponent().path == parent.path else { return nil }
+            let state = url.appendingPathComponent("workspace-v1.json")
+            guard let values = try? state.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.contentModificationDateKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let modified = values.contentModificationDate else { return nil }
+            return (id,url,modified)
+        }
+        for (id,url,_) in candidates.sorted(by: { $0.2 > $1.2 }) {
+            if children.count >= 8 { break }
+            guard children[id] == nil,
+                  let restored = NativeBridge(fixture:root.appendingPathComponent("fixture.json"), workspace:url, restoreChildDrafts:true),
+                  restored.hasChildDrafts() else { continue }
+            addWindow(inherit:nil,files:[],id:id,recovered:(url,restored))
+        }
     }
     func windowDidBecomeKey(_ notification:Notification) {
         if !snapshotOnly { menus.activate() }
@@ -316,6 +357,13 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation:WKNavigation!,withError error:Error) { previewFail(String(describing:error)) }
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
+        let args = CommandLine.arguments
+        let checkingRecovery = snapshotOnly && args.contains("--verify-child-draft-restore")
+        if !snapshotOnly || checkingRecovery { restoreChildWindows() }
+        if snapshotOnly && (checkingRecovery || args.contains("--verify-child-draft-seed")) {
+            if coordinator == nil { verifyChildDraft(reopen: checkingRecovery) }
+            return
+        }
         // A restored document need not resemble the demo, or even be editable.
         // Normal windows must never run fixture probes or exit on their deadlines.
         guard snapshotOnly || snapshotPath != nil else { return }
@@ -341,6 +389,84 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
 }
 
 extension PreviewApplication {
+    @MainActor private func verifyChildDraft(reopen: Bool) {
+        Task { @MainActor in
+            do {
+                func until(_ message: String,_ ready: () async throws -> Bool) async throws {
+                    for _ in 0..<220 {
+                        if try await ready() { return }
+                        try await Task.sleep(nanoseconds:50_000_000)
+                    }
+                    throw NSError(domain:message,code:1)
+                }
+                func entry(_ id: String,_ menu: NSMenu) -> NSMenuItem? {
+                    for item in menu.items {
+                        if (item.representedObject as? [String])?.first == id { return item }
+                        if let submenu = item.submenu, let found = entry(id,submenu) { return found }
+                    }
+                    return nil
+                }
+                func press(_ id: String,_ host: PreviewApplication) throws {
+                    guard let item = entry(id,host.menus.menu),item.isEnabled,let action=item.action,
+                          NSApp.sendAction(action,to:item.target,from:item) else {
+                        throw NSError(domain:"Could not dispatch "+id,code:1)
+                    }
+                }
+                try await until("Root catalog") { self.catalogReady }
+                if reopen {
+                    try await until("Exactly one child with drafts should reopen") {
+                        self.children.count == 1 && self.children.values.first?.catalogReady == true
+                    }
+                    guard let child = children.values.first else { throw NSError(domain:"No child",code:1) }
+                    try await until("Child draft not rendered exactly once") {
+                        try await child.web.callAsyncJavaScript("""
+                            const drafts = await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'draft:list',args:[]});
+                            return drafts.filter(d => d.content.includes('次窗口草稿')).length === 1 &&
+                                   document.querySelectorAll('.tab.is-dirty').length === 1 &&
+                                   document.querySelector('.ProseMirror[contenteditable=true]')?.textContent.includes('次窗口草稿') === true;
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    guard !((try await web.callAsyncJavaScript("""
+                            return document.querySelector('.ProseMirror')?.textContent.includes('次窗口草稿') === true;
+                            """,arguments:[:],in:nil,contentWorld:.page)) as? Bool ?? true) else {
+                        throw NSError(domain:"Draft leaked into root window",code:1)
+                    }
+                    print("MAC_CHILD_DRAFT_OK one child one persisted draft")
+                    fflush(stdout); NSApp.terminate(nil)
+                } else {
+                    try press("file.newWindow",self)
+                    try await until("Child catalog") { self.children.count == 1 && self.children.values.first?.catalogReady == true }
+                    guard let child = children.values.first else { throw NSError(domain:"No child",code:1) }
+                    try press("file.new",child)
+                    try await until("Empty unsaved tab") {
+                        try await child.web.callAsyncJavaScript("""
+                            const editor = document.querySelector('.ProseMirror[contenteditable=true]');
+                            return !!editor && editor.textContent.trim() === '';
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    let inserted = try await child.web.callAsyncJavaScript("""
+                        document.querySelector('.ProseMirror[contenteditable=true]').focus();
+                        return document.execCommand('insertText',false,'次窗口草稿');
+                        """,arguments:[:],in:nil,contentWorld:.page)
+                    guard inserted as? Bool == true else { throw NSError(domain:"Could not edit draft",code:1) }
+                    try press("file.newWindow",self)
+                    try await until("Second clean child catalog") {
+                        self.children.count == 2 && self.children.values.allSatisfy { $0.catalogReady }
+                    }
+                    try await until("Renderer never saved draft") {
+                        try await child.web.callAsyncJavaScript("""
+                            const drafts = await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'draft:list',args:[]});
+                            return drafts.filter(d => d.path === null && d.content.includes('次窗口草稿')).length === 1;
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    print("MAC_CHILD_DRAFT_SEEDED")
+                    fflush(stdout)
+                    // The Python harness kills only this isolated process after
+                    // independently checking the child snapshot on disk.
+                }
+            } catch { previewFail("Child draft recovery: \(error)") }
+        }
+    }
     @MainActor private func verifyMultipleWindows() {
         Task { @MainActor in
             do {

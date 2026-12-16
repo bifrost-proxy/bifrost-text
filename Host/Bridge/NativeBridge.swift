@@ -19,9 +19,10 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     var desktopThemeList: ((Any) -> Void)?
     var desktopMenu: ((String, Any) -> Bool)?
     private let handle: UnsafeMutableRawPointer
+    private let restoreChildDrafts: Bool
     private static let limit = 8 * 1024 * 1024
 
-    init?(fixture: URL, workspace: URL?, settings: [String:Any]?=nil) {
+    init?(fixture: URL, workspace: URL?, settings: [String:Any]?=nil, restoreChildDrafts: Bool = false) {
         guard let fixtureData = try? Data(contentsOf: fixture),
               var input = (try? JSONSerialization.jsonObject(with: fixtureData)) as? [String: Any] else { return nil }
         if let workspace { input["workspace"] = workspace.path }
@@ -36,6 +37,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                   inkora_core_new(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
               }) else { return nil }
         self.handle = core
+        self.restoreChildDrafts = restoreChildDrafts
         self.workspace = workspace?.resolvingSymlinksInPath()
     }
 
@@ -76,11 +78,30 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
     }
 
-    func currentSettings() -> [String:Any]? {
-        let raw=Data(#"{"channel":"settings:get","args":[]}"#.utf8)
+    private func coreValue(_ raw: Data) -> Any? {
         guard let ptr=raw.withUnsafeBytes({inkora_core_call(handle,$0.bindMemory(to:UInt8.self).baseAddress,$0.count)}) else {return nil}
         defer { inkora_response_free(ptr) }
-        return ((try? JSONSerialization.jsonObject(with:Data(String(cString:ptr).utf8))) as? [String:Any])?["value"] as? [String:Any]
+        return ((try? JSONSerialization.jsonObject(with:Data(String(cString:ptr).utf8))) as? [String:Any])?["value"]
+    }
+    func currentSettings() -> [String:Any]? {
+        coreValue(Data(#"{"channel":"settings:get","args":[]}"#.utf8)) as? [String:Any]
+    }
+    func hasChildDrafts() -> Bool {
+        guard let general = currentSettings()?["general"] as? [String:Any],
+              general["recoverDrafts"] as? Bool == true,
+              let drafts = coreValue(Data(#"{"channel":"draft:list","args":[]}"#.utf8)) as? [[String:Any]] else {
+            return false
+        }
+        // The renderer can always recover an unsaved, pathless tab. A local
+        // file grant is process-scoped and must never be revived at launch.
+        let session = (coreValue(Data(#"{"channel":"state:get","args":[]}"#.utf8)) as? [String:Any])?["session"] as? [String:Any]
+        let savedTabs = (session?["tabs"] as? [[String:Any]] ?? []).compactMap { $0["path"] as? String }
+        return drafts.contains { draft in
+            guard let body = draft["content"] as? String,
+                  !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return false }
+            if draft["path"] is NSNull { return true }
+            return (draft["path"] as? String).map { savedTabs.contains($0) } ?? false
+        }
     }
     private func respond(_ value: Any, _ reply: @escaping (Any?, String?) -> Void) {
         guard let data = try? JSONSerialization.data(withJSONObject: ["ok":true, "value":value]) else {
@@ -108,6 +129,24 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                    else { self.respond(value ?? NSNull(),replyHandler) }
                }) { return }
             switch channel {
+            case "window:init" where restoreChildDrafts:
+                guard let args = request["args"] as? [Any], args.isEmpty,
+                      var boot = coreValue(data) as? [String:Any],
+                      var settings = boot["settings"] as? [String:Any],
+                      var general = settings["general"] as? [String:Any],
+                      var initial = boot["init"] as? [String:Any] else {
+                    replyHandler(nil,"无法恢复此编辑窗口"); return
+                }
+                // A fresh secondary window deliberately starts empty. Override
+                // that launch mode for this recovery response only; do not
+                // change the user's saved preferences or persist a path grant.
+                general["onLaunch"] = "restore"
+                settings["general"] = general
+                boot["settings"] = settings
+                initial["files"] = [String]()
+                boot["init"] = initial
+                respond(boot,replyHandler)
+                return
             case "window:new":
                 guard let args=request["args"] as? [[String:Any]], args.count==1,
                       args[0].keys.allSatisfy({$0=="files"}) else { replyHandler(nil,"无效的新窗口参数"); return }
