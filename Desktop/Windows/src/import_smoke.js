@@ -15,7 +15,7 @@ async function smokeImport(reopen) {
     await wait(() => window.__bdocNativeMenuReady, 'Menu not ready');
     menu(reopen ? 'file.open' : 'file.import');
     const editor = await wait(() => {
-      const element = document.querySelector('.ProseMirror[contenteditable="true"]');
+      const element = document.querySelector('.pane.is-active .ProseMirror[contenteditable="true"]');
       return element?.querySelector('h1')?.textContent === '中文导入' && element;
     }, 'Markdown not opened');
     if (reopen) {

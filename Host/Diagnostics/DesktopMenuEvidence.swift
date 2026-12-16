@@ -38,15 +38,15 @@ import WebKit
         try await until("Import / Open menu not ready") { self.entry(command)?.isEnabled == true }
         try press(command)
         try await until("Chinese Markdown not editable") {
-            try await self.js(#"document.querySelector('.ProseMirror[contenteditable=true] h1')?.textContent === '中文导入' && document.querySelector('.ProseMirror strong')?.textContent.includes('原始段落') === true"#)
+            try await self.js(#"document.querySelector('.pane.is-active .ProseMirror[contenteditable=true] h1')?.textContent === '中文导入' && document.querySelector('.pane.is-active .ProseMirror strong')?.textContent.includes('原始段落') === true"#)
         }
         if reopen {
-            try require(try await js(#"document.querySelector('.ProseMirror')?.textContent.includes('可编辑标记') === true"#),
+            try require(try await js(#"document.querySelector('.pane.is-active .ProseMirror')?.textContent.includes('可编辑标记') === true"#),
                         "Save As content not reopened")
             return
         }
         let changed = try await web.callAsyncJavaScript("""
-            const editor = document.querySelector('.ProseMirror[contenteditable=true]');
+            const editor = document.querySelector('.pane.is-active .ProseMirror[contenteditable=true]');
             const p = editor.querySelector('p');
             editor.focus();
             const range = document.createRange();
@@ -59,7 +59,7 @@ import WebKit
         """, arguments:[:], in:nil, contentWorld:.page)
         try require(changed as? Bool == true, "Could not edit imported Markdown")
         try await until("Editor did not update") {
-            try await self.js(#"document.querySelector('.ProseMirror')?.textContent.includes('可编辑标记') === true"#)
+            try await self.js(#"document.querySelector('.pane.is-active .ProseMirror')?.textContent.includes('可编辑标记') === true"#)
         }
         try press("file.saveAs")
         try await until("Save As did not update the active tab") {

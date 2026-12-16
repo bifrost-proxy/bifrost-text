@@ -423,11 +423,11 @@ extension PreviewApplication {
                             const drafts = await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'draft:list',args:[]});
                             return drafts.filter(d => d.content.includes('次窗口草稿')).length === 1 &&
                                    document.querySelectorAll('.tab.is-dirty').length === 1 &&
-                                   document.querySelector('.ProseMirror[contenteditable=true]')?.textContent.includes('次窗口草稿') === true;
+                                   document.querySelector('.pane.is-active .ProseMirror[contenteditable=true]')?.textContent.includes('次窗口草稿') === true;
                             """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
                     }
                     guard !((try await web.callAsyncJavaScript("""
-                            return document.querySelector('.ProseMirror')?.textContent.includes('次窗口草稿') === true;
+                            return document.querySelector('.pane.is-active .ProseMirror')?.textContent.includes('次窗口草稿') === true;
                             """,arguments:[:],in:nil,contentWorld:.page)) as? Bool ?? true) else {
                         throw NSError(domain:"Draft leaked into root window",code:1)
                     }
@@ -440,12 +440,12 @@ extension PreviewApplication {
                     try press("file.new",child)
                     try await until("Empty unsaved tab") {
                         try await child.web.callAsyncJavaScript("""
-                            const editor = document.querySelector('.ProseMirror[contenteditable=true]');
+                            const editor = document.querySelector('.pane.is-active .ProseMirror[contenteditable=true]');
                             return !!editor && editor.textContent.trim() === '';
                             """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
                     }
                     let inserted = try await child.web.callAsyncJavaScript("""
-                        document.querySelector('.ProseMirror[contenteditable=true]').focus();
+                        document.querySelector('.pane.is-active .ProseMirror[contenteditable=true]').focus();
                         return document.execCommand('insertText',false,'次窗口草稿');
                         """,arguments:[:],in:nil,contentWorld:.page)
                     guard inserted as? Bool == true else { throw NSError(domain:"Could not edit draft",code:1) }
