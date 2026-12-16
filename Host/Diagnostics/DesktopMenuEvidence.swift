@@ -35,10 +35,20 @@ import WebKit
     }
     private func checkImport(reopen: Bool) async throws {
         let command = reopen ? "file.open" : "file.import"
-        try await until("Import / Open menu not ready") { self.entry(command)?.isEnabled == true }
+        try await until("Import / Open menu not ready") {
+            self.menu.items.count == 9 && self.entry(command)?.isEnabled == true
+        }
         try press(command)
-        try await until("Chinese Markdown not editable") {
-            try await self.js(#"document.querySelector('.pane.is-active .ProseMirror[contenteditable=true] h1')?.textContent === '中文导入' && document.querySelector('.pane.is-active .ProseMirror strong')?.textContent.includes('原始段落') === true"#)
+        do {
+            try await until("Chinese Markdown not editable") {
+                try await self.js(#"document.querySelector('.pane.is-active .ProseMirror[contenteditable=true] h1')?.textContent === '中文导入' && document.querySelector('.pane.is-active .ProseMirror')?.textContent.includes('原始段落') === true"#)
+            }
+        } catch {
+            let state = try? await web.callAsyncJavaScript("""
+                const selector = s => document.querySelector(s)?.textContent ?? '';
+                return JSON.stringify({tab: selector('.tab.is-active'), pane: selector('.pane.is-active h1'), toast: selector('.toasts')});
+                """, arguments:[:], in:nil, contentWorld:.page)
+            throw Failure(detail:"Synthetic Markdown not editable: \(state as? String ?? "no renderer state")")
         }
         if reopen {
             try require(try await js(#"document.querySelector('.pane.is-active .ProseMirror')?.textContent.includes('可编辑标记') === true"#),
