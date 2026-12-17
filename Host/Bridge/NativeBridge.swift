@@ -9,6 +9,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let themeWorkspace: URL?
     private var localFiles: Set<String> = []
     var openedFile: ((URL,URL?) -> Void)?
+    var readLocalFile: ((String) -> Void)?
     var recentChanged: ((Bool) -> Void)?
     private lazy var pasteboard: NSPasteboard = CommandLine.arguments.contains("--snapshot-only")
         ? NSPasteboard.withUniqueName() : .general
@@ -307,6 +308,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                     localFiles.remove(old);localFiles.insert(new)
                     openedFile?(URL(fileURLWithPath:new),URL(fileURLWithPath:old))
                 }
+            case "fs:read":
+                if let id=args.first as? String,localFiles.contains(id) { readLocalFile?(id) }
             case "fs:write":
                 if let id=args.first as? String,localFiles.contains(id) {openedFile?(URL(fileURLWithPath:id),nil)}
             case "window:init":

@@ -66,7 +66,16 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var recent: RecentDocuments?
     private var saveRecent = false
     private var catalogReady = false
-    private var approvedOpenQueue: [URL] = []
+    private struct ApprovedOpen {
+        let url: URL
+        let reroute: Bool
+    }
+    private var approvedOpenQueue: [ApprovedOpen] = []
+    private var openDelivery: UUID?
+    private var openAttempts = 0
+    private var recordOnRead: Set<String> = []
+    private weak var lastKeyEditor: PreviewApplication?
+    private var deferredAppOpens: [URL] = []
     private var hostWorkspace: URL?
     private weak var coordinator: PreviewApplication?
     private var windowID: UUID?
@@ -87,7 +96,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private let hideWindow: Bool
     let root: URL
     init(_ root:URL,_ snapshot:String?,_ snapshotOnly:Bool, hideWindow: Bool = false) {
-        self.hideWindow = snapshotOnly || hideWindow
+        self.hideWindow = hideWindow || (snapshotOnly && !CommandLine.arguments.contains("--verify-open-routing"))
         self.root=root; snapshotPath=snapshot; self.snapshotOnly=snapshotOnly
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -125,7 +134,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
                 return true
             }
             if coordinator == nil, args.contains("--verify-child-draft-seed") {
-                approvedOpenQueue = [profile.appendingPathComponent("预置记录.md")]
+                enqueueOpen([profile.appendingPathComponent("预置记录.md")])
             }
             if coordinator != nil, args.contains("--verify-child-draft-save") {
                 bridge.diagnosticSaveDestination = profile.appendingPathComponent("恢复另存.md")
@@ -138,8 +147,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
                                     args.contains("--verify-import-reopen"))
         }
         if coordinator == nil, snapshotOnly, args.contains("--verify-recent-seed"), let path=explicitWorkspace {
-            approvedOpenQueue = ["甲目录","乙目录"].map {
-                path.appendingPathComponent($0).appendingPathComponent("project").appendingPathComponent("同名.md")
+            approvedOpenQueue += ["甲目录","乙目录"].map {
+                ApprovedOpen(url:path.appendingPathComponent($0).appendingPathComponent("project").appendingPathComponent("同名.md"),
+                             reroute:false)
             }
         }
         if let coordinator { recent=coordinator.recent }
@@ -154,6 +164,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             self.menus.updateRecent(enabled ? self.recent?.entries ?? []:[])
         }
         bridge.openedFile = { [weak self] url,old in self?.noteRecent(url,replacing:old) }
+        bridge.readLocalFile = { [weak self] path in
+            guard let self, !self.editorClosed, self.recordOnRead.remove(path) != nil else { return }
+            self.noteRecent(URL(fileURLWithPath:path))
+        }
         bridge.desktopClose = { [weak self] confirmed in self?.finishClose(confirmed) }
         bridge.desktopThemeList = { [weak self] value in self?.menus.updateCustomThemes(value) }
         bridge.desktopMenu = { [weak self] channel, value in
@@ -201,12 +215,13 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         guard let windowDirectory, quitQueue == nil, children.count<8, children[id] == nil,
               !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") ||
               CommandLine.arguments.contains("--verify-child-draft-seed") ||
-              CommandLine.arguments.contains("--verify-child-draft-restore") else { return nil }
+              CommandLine.arguments.contains("--verify-child-draft-restore") ||
+              CommandLine.arguments.contains("--verify-open-routing") else { return nil }
         let child=PreviewApplication(root,nil,snapshotOnly,hideWindow:hideWindow)
         child.coordinator=self
         child.windowID=id
         child.initialSettings=inherit
-        child.approvedOpenQueue=files
+        child.enqueueOpen(files)
         child.hostWorkspace=recovered?.0 ?? windowDirectory.appendingPathComponent(id.uuidString,isDirectory:true)
         child.lockedRestoreBridge=recovered?.1
         children[id]=child
@@ -245,12 +260,24 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
     }
     func windowDidBecomeKey(_ notification:Notification) {
+        appRoot.lastKeyEditor = self
         if !snapshotOnly { menus.activate() }
     }
     func windowWillClose(_ notification:Notification) {
         editorClosed = true
-        if let id=windowID,let coordinator {
-            DispatchQueue.main.async { coordinator.children.removeValue(forKey:id) }
+        web?.configuration.userContentController.removeScriptMessageHandler(forName:"inkoraCore", contentWorld:.page)
+        recordOnRead.removeAll()
+        // An already dispatched batch belongs to its original target until
+        // WebKit answers; only its failed delivery may be routed again.
+        let queued = openDelivery == nil ? takeOpenQueue() : []
+        let root = appRoot
+        if let id = windowID, let coordinator {
+            DispatchQueue.main.async {
+                coordinator.children.removeValue(forKey:id)
+                root.routeApplicationOpens(queued.filter(\.reroute).map(\.url))
+            }
+        } else if !queued.isEmpty {
+            DispatchQueue.main.async { root.routeApplicationOpens(queued.filter(\.reroute).map(\.url)) }
         }
     }
     func webViewDidClose(_ webView:WKWebView) { window?.performClose(nil) }
@@ -266,27 +293,106 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
     }
     func application(_ application:NSApplication,open urls:[URL]) {
-        guard !snapshotOnly else {return}
-        let target=children.values.first(where:{$0.window === NSApp.keyWindow}) ?? self
-        target.approvedOpenQueue.append(contentsOf:urls.prefix(max(0,24-target.approvedOpenQueue.count)))
-        target.drainOpenQueue()
+        guard !snapshotOnly || CommandLine.arguments.contains("--verify-open-routing") else { return }
+        routeApplicationOpens(urls)
     }
-    private func drainOpenQueue() {
-        guard catalogReady,let bridge,!approvedOpenQueue.isEmpty else {return}
-        let list=approvedOpenQueue
-        approvedOpenQueue.removeAll()
-        let files=list.compactMap { url -> String? in
-            guard let id=try? bridge.grant(url,mayCreate:false) else {return nil}
-            noteRecent(URL(fileURLWithPath:id));return id
+
+    private func routeApplicationOpens(_ urls: [URL]) {
+        for url in urls where url.isFileURL && !deferredAppOpens.contains(url) {
+            guard deferredAppOpens.count < 24 else { break }
+            deferredAppOpens.append(url)
         }
-        if !files.isEmpty {
-            web?.callAsyncJavaScript("return window.__inkoraNativeEvent?.('app:open-paths', {files})",
-                                    arguments:["files":files],in:nil,in:.page) { _ in }
+        guard !deferredAppOpens.isEmpty, quitQueue == nil else { return }
+        let editors = [self] + children.sorted { $0.key.uuidString < $1.key.uuidString }.map(\.value)
+        let available = editors.filter { !$0.editorClosed && $0.closePending == nil }
+        let target = (NSApp.keyWindow.flatMap { key in available.first { $0.window === key } })
+            ?? available.first { $0 === lastKeyEditor }
+            ?? available.first { $0.window?.isVisible == true }
+            ?? available.first
+        guard let target else { return }
+        let queued = deferredAppOpens
+        deferredAppOpens.removeAll()
+        if !target.hideWindow, let window = target.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps:true)
+        }
+        target.enqueueOpen(queued,reroute:true)
+    }
+
+    private func enqueueOpen(_ urls:[URL], reroute:Bool = false) {
+        for url in urls where url.isFileURL && !approvedOpenQueue.contains(where:{ $0.url == url }) {
+            guard approvedOpenQueue.count < 24 else { break }
+            approvedOpenQueue.append(ApprovedOpen(url:url,reroute:reroute))
+        }
+        drainOpenQueue()
+    }
+
+    private func takeOpenQueue() -> [ApprovedOpen] {
+        let pending = approvedOpenQueue
+        approvedOpenQueue.removeAll()
+        openAttempts = 0
+        return pending
+    }
+
+    private func drainOpenQueue() {
+        guard !editorClosed, closePending == nil, catalogReady, let bridge, let web,
+              openDelivery == nil, !approvedOpenQueue.isEmpty else { return }
+        let batch = takeOpenQueue()
+        let attempt = UUID()
+        openDelivery = attempt
+        let deliveries = batch.compactMap { entry -> (ApprovedOpen,String)? in
+            guard let id = try? bridge.grant(entry.url,mayCreate:false), id.utf16.count <= 4096 else { return nil }
+            return (entry,id)
+        }
+        sendOpenBatch(deliveries, on:web, token:attempt)
+    }
+
+    private func sendOpenBatch(_ deliveries:[(ApprovedOpen,String)], on web:WKWebView, token:UUID) {
+        guard openDelivery == token else { return }
+        if deliveries.isEmpty { openDelivery = nil; drainOpenQueue(); return }
+        if editorClosed {
+            openDelivery = nil
+            let queued = deliveries.map { $0.0 } + takeOpenQueue()
+            appRoot.routeApplicationOpens(queued.filter(\.reroute).map(\.url))
+            return
+        }
+        openAttempts += 1
+        var seen = Set<String>()
+        let ids = deliveries.map { $0.1 }.filter { seen.insert($0).inserted }
+        recordOnRead.formUnion(ids)
+        web.callAsyncJavaScript("return window.__inkoraNativeEvent?.('app:open-paths', {files}) === true",
+                                arguments:["files":ids],in:nil,in:.page) { [self] result in
+            guard openDelivery == token else { return }
+            switch result {
+            case .success(let value) where value as? Bool == true:
+                openDelivery = nil
+                openAttempts = 0
+                if editorClosed { appRoot.routeApplicationOpens(takeOpenQueue().filter(\.reroute).map(\.url)) }
+                else { drainOpenQueue() }
+            case .success where !editorClosed && openAttempts < 50:
+                // The bridge is callable but not yet listening. Reuse the
+                // existing grants, without opening the file or recording it.
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.05) {
+                    self.sendOpenBatch(deliveries,on:web,token:token)
+                }
+            default:
+                // A WebKit error alone doesn't prove the renderer did not
+                // receive the event. Only retry an explicit false receipt on
+                // a living target; move trusted URLs from a closed one.
+                recordOnRead.subtract(ids)
+                openDelivery = nil
+                openAttempts = 0
+                if editorClosed {
+                    let queued = deliveries.map { $0.0 } + takeOpenQueue()
+                    appRoot.routeApplicationOpens(queued.filter(\.reroute).map(\.url))
+                } else { drainOpenQueue() }
+            }
         }
     }
     private func sendMenu(_ command: String, _ argument: String?) {
         if command=="desktop.recent",let argument,let id=UUID(uuidString:argument) {
-            if let url=recent?.resolve(id) { approvedOpenQueue.append(url);drainOpenQueue() }
+            if let url=recent?.resolve(id) { enqueueOpen([url]) }
             else { recent?.remove(id);appRoot.refreshRecentMenus() }
             return
         }
@@ -331,7 +437,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         guard let choice=closePending else { return }
         closePending=nil
         switch choice {
-        case .closeWindow: if confirmed { window.close() }
+        case .closeWindow:
+            if confirmed { window.close() }
+            else { drainOpenQueue(); appRoot.routeApplicationOpens([]) }
         case .quit: appRoot.continueQuit(confirmed)
         }
     }
@@ -345,6 +453,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         guard confirmed else {
             quitQueue = nil
             NSApp.reply(toApplicationShouldTerminate:false)
+            routeApplicationOpens([])
             return
         }
         if let next = queue.first {
@@ -378,6 +487,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         let args = CommandLine.arguments
         let checkingRecovery = snapshotOnly && args.contains("--verify-child-draft-restore")
         if !snapshotOnly || checkingRecovery { restoreChildWindows() }
+        if snapshotOnly && args.contains("--verify-open-routing") {
+            if coordinator == nil { verifyOpenRouting() }
+            return
+        }
         if snapshotOnly && (checkingRecovery || args.contains("--verify-child-draft-seed")) {
             if coordinator == nil { verifyChildDraft(reopen: checkingRecovery) }
             return
@@ -407,6 +520,96 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
 }
 
 extension PreviewApplication {
+    @MainActor private func verifyOpenRouting() {
+        Task { @MainActor in
+            do {
+                guard let profile = hostWorkspace else { throw NSError(domain:"No isolation profile",code:1) }
+                let files = ["cold","active","queued","survivor","invalid"].map {
+                    profile.appendingPathComponent($0 + ".md")
+                }
+                @MainActor func until(_ message: String,_ ready: @MainActor () async throws -> Bool) async throws {
+                    for _ in 0..<160 {
+                        if try await ready() { return }
+                        try await Task.sleep(nanoseconds:50_000_000)
+                    }
+                    throw NSError(domain:message,code:1)
+                }
+                @MainActor func opened(_ target:PreviewApplication,_ name:String) async throws -> Bool {
+                    try await target.web.callAsyncJavaScript("""
+                        const tabs = [...document.querySelectorAll('.tab .tab-title')];
+                        const active = document.querySelector('.pane.is-active .ProseMirror h1');
+                        return active?.textContent === name && tabs.filter(t=>t.textContent===name+'.md').length===1;
+                        """,arguments:["name":name],in:nil,contentWorld:.page) as? Bool == true
+                }
+                @MainActor func denied(_ target:PreviewApplication,_ url:URL) async throws -> Bool {
+                    try await target.web.callAsyncJavaScript("""
+                        try { await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'fs:read',args:[path]}); return false; }
+                        catch { return true; }
+                        """,arguments:["path":url.resolvingSymlinksInPath().path],in:nil,contentWorld:.page) as? Bool == true
+                }
+                try await until("Cold Open Documents event never reached the root") { try await opened(self,"cold") }
+                let settings = bridge?.currentSettings()
+                guard let child = addWindow(inherit:settings,files:[]) else {
+                    throw NSError(domain:"Could not create an isolated child",code:1)
+                }
+                try await until("Child did not become key") {
+                    child.catalogReady && NSApp.keyWindow === child.window
+                }
+                application(NSApp,open:[files[1],files[1]])
+                try await until("Active child did not receive its file") { try await opened(child,"active") }
+                if try await denied(self,files[1]) == false { throw NSError(domain:"Active file grant leaked to root",code:1) }
+
+                // Hold the child at the same gate used by a newly created
+                // renderer, then close it before delivering the trusted URL.
+                child.catalogReady = false
+                application(NSApp,open:[files[2]])
+                guard child.approvedOpenQueue.map(\.url) == [files[2]], try await denied(child,files[2]) else {
+                    throw NSError(domain:"Unready target obtained a file grant or lost its request",code:1)
+                }
+                child.window.close()
+                try await until("Queued URL was lost when target closed before readiness") { try await opened(self,"queued") }
+
+                guard let survivor = addWindow(inherit:settings,files:[]) else {
+                    throw NSError(domain:"Could not create a surviving child",code:1)
+                }
+                try await until("Surviving child did not become key") {
+                    survivor.catalogReady && NSApp.keyWindow === survivor.window
+                }
+                window.close()
+                survivor.window.miniaturize(nil)
+                try await until("Closed primary / minimized child did not leave no key window") {
+                    self.editorClosed && survivor.window.isMiniaturized && NSApp.keyWindow == nil
+                }
+                application(NSApp,open:[files[3],files[3]])
+                try await until("Surviving child did not become visible and open its file once") {
+                    guard !survivor.window.isMiniaturized && survivor.window.isVisible else { return false }
+                    return try await opened(survivor,"survivor")
+                }
+
+                application(NSApp,open:[files[4]])
+                try await until("Invalid document was not rejected by the live editor") {
+                    try await survivor.web.callAsyncJavaScript("""
+                        return document.querySelector('.toasts')?.textContent.includes('invalid.md') === true &&
+                               ![...document.querySelectorAll('.tab .tab-title')].some(t=>t.textContent === 'invalid.md');
+                        """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                }
+                let names = recent?.entries.map(\.filename) ?? []
+                guard names.sorted() == ["active.md","cold.md","queued.md","survivor.md"] else {
+                    throw NSError(domain:"Missing, duplicate, or history-only file: \(names)",code:1)
+                }
+                try "MAC_OPEN_ROUTING_OK cold active readiness closing minimized no-key exactly-once no-ghost\n"
+                    .write(to:profile.appendingPathComponent("open-routing.ok"),atomically:true,encoding:.utf8)
+                NSApp.terminate(nil)
+            } catch {
+                if let profile = hostWorkspace {
+                    try? "\(error)\n".write(to:profile.appendingPathComponent("open-routing.error"),
+                                             atomically:true,encoding:.utf8)
+                }
+                previewFail("Open routing evidence: \(error)")
+            }
+        }
+    }
+
     @MainActor private func verifyChildDraft(reopen: Bool) {
         Task { @MainActor in
             do {
