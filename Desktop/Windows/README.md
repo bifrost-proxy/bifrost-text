@@ -1,9 +1,21 @@
 # Windows offline preview
 
 For downloads and installation, see the [Bdoc README](../../README.md).
-The Windows host can edit the built-in sample document using the shared Rust
-core. It can browse and search folders selected with the native picker,
-but cannot write their files.
+This preview edits synthetic documents and Markdown/text files explicitly
+granted by the native Open / Save As dialogs.
+Folder browsing and search stay read-only. The native Recent submenu only
+lists files from this session, not paths supplied by the renderer.
+
+The Win32 menu is built from the local editor catalog. Unsupported commands
+remain disabled. Renderer shortcuts are displayed as hints; they are not
+registered again as system hotkeys. When the menu is active, the standard
+Windows caption sits above the WebView to keep native hit targets accessible.
+
+The export menu supports styled and unstyled HTML, self-contained slides,
+UTF-8 plain text, and Export Again in the same window. It asks for a separate
+save location, rejects changed destinations, and can show the result in
+Explorer. The application does not auto-launch exported HTML. PDF export uses
+WebView2. Interactive printing opens the system print dialog.
 
 ## Verify
 
@@ -33,16 +45,19 @@ Markdown files. It uses generated LF and CRLF bytes and verifies read-only
 behavior plus exact preservation on disk. The diagnostic uses a synthetic
 folder provider in place of a real picker; manually verify picking a local
 folder, navigating to a different folder, and canceling the selection.
+The smoke commands for Save, Open Folder and Find in Folder traverse the
+installed menu via WM_COMMAND. Real pointer/keyboard navigation, clipboard
+roles, close/cancel, DPI changes, and the system file dialogs still need a
+manual Windows pass.
 A failed report, premature close,
 or timeout fails the test. The command records package SHA-256, architecture,
-and GITHUB_SHA when available. No release ZIP is retained. The compiled private
-binary under target/x86_64-pc-windows-msvc/release contains staged assets;
-keep the binary and target tree local. The preview uses the pinned
+and GITHUB_SHA when available. The default invocation retains no ZIP. With `--native --output DIR`, CI
+copies the tested ZIP to that directory after all smoke checks pass. The preview uses the pinned
 [Web UI snapshot](../../WebAssets/README.md) in this checkout.
 
 In CI set BIFROST_TEXT_CI_ASSETS=1. An absent license, notice, or reviewed
 web tree must fail release staging.
-The CI-mode diagnostic ZIP contains bifrost-text.exe, LICENSE, and NOTICE
+The CI-mode diagnostic ZIP contains bifrost-text.exe, VERSION, LICENSE, and NOTICE
 at archive root.
 
 ## Boundaries
@@ -55,7 +70,8 @@ at archive root.
   WebView2 runtime itself.
 - Manual launch uses LOCALAPPDATA/BifrostText/offline-preview. Diagnostics
   use a random temporary workspace and never opt into a user's live profile.
-  Save before closing: native unsaved-changes handling is not implemented.
+  Close requests are forwarded to the editor for confirmation. Save before
+  closing and verify cancellation interactively.
 - Folder authorization exists only in memory and only as a directory
   handle, returned from a native picker or the isolated smoke path. The
   renderer may request the native picker but cannot pass a filesystem path.

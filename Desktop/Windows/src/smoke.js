@@ -8,7 +8,7 @@ async function smoke(reopen) {
     let editor;
     for (let n = 0; n < 200; ++n) {
       editor = document.querySelector('.ProseMirror[contenteditable="true"]');
-      if (editor?.querySelector('table') && editor.querySelector('pre') &&
+      if (window.__bdocNativeMenuReady && editor?.querySelector('table') && editor.querySelector('pre') &&
           editor.textContent.includes('合成文档') && (!reopen || editor.textContent.includes(mark))) break;
       await wait();
     }
@@ -32,7 +32,7 @@ async function smoke(reopen) {
       selection.addRange(range);
       if (!document.execCommand('insertText', false, mark)) throw Error('Input failed');
       await wait();
-      if (!window.__inkoraNativeMenu('file.save')) throw Error('Save command failed');
+      window.ipc.postMessage('smoke-menu:file.save');
     }
     for (let n = 0; n < 60; ++n) {
       const saved = await read();

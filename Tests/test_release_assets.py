@@ -32,10 +32,11 @@ class ReleaseGuard(unittest.TestCase):
         self.mac()
         self.windows()
 
-    def mac(self, arch=0x0100000C, version="0.1.0", kind=2):
+    def mac(self, arch=0x0100000C, version="0.1.0", kind=2, bundle_id=release.MAC_BUNDLE_ID):
         metadata = {
             "CFBundleExecutable": "InkoraPreview", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": version,
+            "CFBundleShortVersionString": version, "CFBundleIdentifier": bundle_id,
+            "CFBundleDisplayName": "Bdoc",
         }
         with zipfile.ZipFile(self.root / release.ASSETS[0], "w") as archive:
             for name, text in self.texts.items():
@@ -43,12 +44,14 @@ class ReleaseGuard(unittest.TestCase):
             archive.writestr(release.MAC_EXE, struct.pack("<II4xI16x", 0xFEEDFACF, arch, kind))
             archive.writestr(release.MAC_CONTENTS + "Info.plist", plistlib.dumps(metadata))
 
-    def windows(self, arch=0x8664, magic=0x20B, flags=2, offset=64, raw=None):
+    def windows(self, arch=0x8664, magic=0x20B, flags=2, offset=64, raw=None, version="0.1.0"):
         header = struct.pack("<2s58xI4sH16xHH", b"MZ", offset, b"PE\0\0", arch, flags, magic)
         with zipfile.ZipFile(self.root / release.ASSETS[1], "w", zipfile.ZIP_DEFLATED) as archive:
             for name, text in self.texts.items():
                 archive.writestr(name, text)
             archive.writestr(release.WIN_EXE, header if raw is None else raw)
+            if version is not None:
+                archive.writestr("VERSION", version + "\n")
 
     def check(self, tag="v0.1.0"):
         return release.manifest(self.root, tag, self.v)
@@ -108,6 +111,18 @@ class ReleaseGuard(unittest.TestCase):
         self.mac(version="0.1.1")
         with self.assertRaisesRegex(ValueError, "metadata"):
             self.check()
+
+    def test_wrong_macos_identity(self):
+        self.mac(bundle_id="example.other")
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            self.check()
+
+    def test_wrong_windows_version(self):
+        for version in ("0.1.1", None):
+            with self.subTest(version=version):
+                self.windows(version=version)
+                with self.assertRaisesRegex(ValueError, "Windows package VERSION"):
+                    self.check()
 
     def test_wrong_mac_architecture_or_type(self):
         for options in (dict(arch=0x01000007), dict(kind=6)):

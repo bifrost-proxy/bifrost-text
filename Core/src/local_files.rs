@@ -144,6 +144,52 @@ impl LocalFiles {
         Ok(json!(grant.revision))
     }
 
+    pub fn rename(&mut self, id: &Value, name: &Value) -> Result<Value, &'static str> {
+        let id = id.as_str().ok_or("文件路径无效")?;
+        let name = name
+            .as_str()
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 240
+                    && !n.starts_with('.')
+                    && !n.ends_with([' ', '.'])
+                    && !n
+                        .chars()
+                        .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+            })
+            .ok_or("请输入同一文件夹内的有效文件名")?;
+        let grant = self.grants.get(id).ok_or("文件未经选择")?;
+        if !grant.write {
+            return Err("文件为只读");
+        }
+        let target = grant.path.with_file_name(name);
+        if !allowed_extension(&target) {
+            return Err("仅允许 Markdown 或文本文件名");
+        }
+        let target_id = target.to_str().ok_or("文件路径不是 UTF-8")?.to_owned();
+        if target_id == id {
+            return Ok(json!(id));
+        }
+        if self.grants.contains_key(&target_id) {
+            return Err("EEXIST");
+        }
+        let disk = read_optional(&grant.path)?.ok_or("文件已移除")?;
+        if grant.baseline.as_ref() != Some(&disk) {
+            return Err("文件已被其他应用修改，请重开后再改名");
+        }
+        crate::platform_file::rename_new(&grant.path, &target).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "EEXIST"
+            } else {
+                "磁盘改名失败，原文件未覆盖"
+            }
+        })?;
+        let mut grant = self.grants.remove(id).expect("validated grant");
+        grant.path = target;
+        self.grants.insert(target_id.clone(), grant);
+        Ok(json!(target_id))
+    }
+
     fn find(&mut self, id: &Value) -> Result<&mut Grant, &'static str> {
         self.grants
             .get_mut(id.as_str().ok_or("文件路径无效")?)

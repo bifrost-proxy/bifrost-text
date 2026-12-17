@@ -383,3 +383,131 @@ fn windows_grants_only_selected_local_roots_and_rejects_linked_files() {
     // The source with a second hard link is also hidden.
     assert!(call(&mut c, "fs:read", json!([format!("{b}/same.md")])).is_err());
 }
+
+#[test]
+fn custom_css_themes_are_bounded_local_and_stable() {
+    let root = Temp::new();
+    let mut c = root.open().unwrap();
+    assert_eq!(call(&mut c, "themes:list", json!([])).unwrap(), json!([]));
+    let themes = root.0.join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(themes.join("细节-dark.css"), b":root { --paper: #172839 }").unwrap();
+    std::fs::write(themes.join("too-big.css"), vec![b'x'; 65537]).unwrap();
+    std::fs::write(themes.join("unrelated.md"), b"not css").unwrap();
+    #[cfg(unix)]
+    {
+        let outside = Temp::new();
+        let private = outside.0.join("private.css");
+        std::fs::write(&private, b"private").unwrap();
+        std::os::unix::fs::symlink(&private, themes.join("shortcut.css")).unwrap();
+        assert_eq!(
+            call(&mut c, "themes:list", json!([]))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let original = call(&mut c, "themes:list", json!([])).unwrap();
+    assert_eq!(original.as_array().unwrap().len(), 1);
+    assert_eq!(original[0]["name"], "细节-dark");
+    assert_eq!(original[0]["kind"], "dark");
+    assert!(original[0]["id"].as_str().unwrap().starts_with("custom-"));
+    assert!(call(&mut c, "themes:list", json!(["/outside"])).is_err());
+    drop(c);
+    assert_eq!(
+        call(&mut root.open().unwrap(), "themes:list", json!([])).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn child_themes_are_scoped_to_its_own_app_profile() {
+    let parent = Temp::new();
+    let other = Temp::new();
+    for (profile, theme) in [(&parent, "shared-dark.css"), (&other, "outside-dark.css")] {
+        let themes = profile.0.join("themes");
+        std::fs::create_dir(&themes).unwrap();
+        std::fs::write(themes.join(theme), b":root { --paper: #172839 }").unwrap();
+    }
+    let defaults: Value =
+        serde_json::from_str(include_str!("../../Fixtures/defaults.json")).unwrap();
+    let child = parent.0.join("windows").join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    let open = |profile: &Temp| {
+        Core::new(json!({
+            "markdown":"# 示例", "defaults":defaults, "workspace":child,
+            "themeWorkspace":profile.0.canonicalize().unwrap(),
+        }))
+        .unwrap()
+    };
+    let mut accepted = open(&parent);
+    let themes = call(&mut accepted, "themes:list", json!([])).unwrap();
+    assert_eq!(themes.as_array().unwrap().len(), 1);
+    assert_eq!(themes[0]["name"], "shared-dark");
+    drop(accepted);
+    assert_eq!(
+        call(&mut open(&other), "themes:list", json!([])).unwrap(),
+        json!([])
+    );
+}
+
+#[test]
+fn chosen_file_drafts_persist_as_detached_copies_without_reviving_approval() {
+    let root = Temp::new();
+    let source = root.0.join("笔记.md");
+    std::fs::write(&source, "# 原件\n").unwrap();
+    let mut opened = root.open().unwrap();
+    let draft = |path: &std::path::Path| json!({"id":"selected","path":path,"title":"笔记.md","content":"# 修改后\n"});
+    assert!(call(&mut opened, "draft:save", json!([draft(&source)])).is_err());
+    let grant = opened.grant_local_file(&source, true, false).unwrap();
+    let scoped = draft(std::path::Path::new(&grant));
+    call(&mut opened, "draft:save", json!([scoped])).unwrap();
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "# 原件\n");
+    let on_disk: Value =
+        serde_json::from_slice(&std::fs::read(root.0.join("workspace-v1.json")).unwrap()).unwrap();
+    assert_eq!(on_disk["recovery"]["drafts"]["selected"]["path"], grant);
+    drop(opened);
+
+    let mut reopened = root.open().unwrap();
+    assert!(call(&mut reopened, "fs:read", json!([grant])).is_err());
+    assert!(call(&mut reopened, "fs:write", json!([grant, "overwrite"])).is_err());
+    let copies = call(&mut reopened, "draft:list", json!([])).unwrap();
+    assert_eq!(copies.as_array().unwrap().len(), 1);
+    assert_eq!(copies[0]["id"], "selected");
+    assert_eq!(copies[0]["path"], Value::Null);
+    assert_eq!(copies[0]["title"], "笔记.md（恢复副本）");
+    assert_eq!(copies[0]["content"], "# 修改后\n");
+}
+
+#[test]
+fn chosen_file_rename_transfers_grant_and_never_overwrites() {
+    let temp = Temp::new();
+    let src = temp.0.join("原 文件.md");
+    let existing = temp.0.join("冲突.md");
+    let dst = temp.0.join("改名 后.md");
+    let exact = b"\xef\xbb\xbf# old\r\n";
+    std::fs::write(&src, exact).unwrap();
+    std::fs::write(&existing, b"keep").unwrap();
+    let mut c = temp.open().unwrap();
+    let id = c.grant_local_file(&src, true, false).unwrap();
+    for name in ["../escape.md", "nested/file.md", "file.exe", "冲突.md"] {
+        assert!(
+            call(&mut c, "fs:rename", json!([id, name])).is_err(),
+            "{name}"
+        );
+    }
+    assert_eq!(std::fs::read(&src).unwrap(), exact);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    let new = call(&mut c, "fs:rename", json!([id, "改名 后.md"])).unwrap();
+    assert!(!src.exists());
+    assert_eq!(std::fs::read(&dst).unwrap(), exact);
+    assert!(call(&mut c, "fs:write", json!([id, "no"])).is_err());
+    assert_eq!(
+        call(&mut c, "import:file", json!([new])).unwrap(),
+        json!({"kind":"markdown","text":"# old\n"})
+    );
+    call(&mut c, "fs:write", json!([new, "# next\n"])).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"\xef\xbb\xbf# next\r\n");
+}

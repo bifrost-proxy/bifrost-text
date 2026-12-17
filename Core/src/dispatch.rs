@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Workspace {
@@ -20,6 +20,7 @@ struct Workspace {
 pub struct Core {
     workspace: Workspace,
     storage: Option<Storage>,
+    theme_workspace: Option<PathBuf>,
     local: LocalFiles,
     folders: Folders,
 }
@@ -31,6 +32,22 @@ impl Core {
             .as_str()
             .map(|path| Storage::open(Path::new(path)))
             .transpose()?;
+        // The native host may point a secondary window at its own app
+        // profile's themes. Never let the renderer select another profile.
+        let theme_workspace = storage.as_ref().map(|storage| {
+            let own = storage.root();
+            fixture["themeWorkspace"]
+                .as_str()
+                .and_then(|path| Path::new(path).canonicalize().ok())
+                .filter(|profile| {
+                    own == profile
+                        || own.parent().is_some_and(|dir| {
+                            dir.file_name().is_some_and(|name| name == "windows")
+                                && dir.parent() == Some(profile.as_path())
+                        })
+                })
+                .unwrap_or_else(|| own.to_path_buf())
+        });
         let mut workspace: Workspace = match &storage {
             Some(s) => s.read()?,
             None => None,
@@ -60,6 +77,7 @@ impl Core {
         Ok(Self {
             workspace,
             storage,
+            theme_workspace,
             local: LocalFiles::default(),
             folders: Folders::default(),
         })
@@ -102,6 +120,11 @@ impl Core {
             match channel {
                 "fs:read" => return self.local.read(first),
                 "fs:stat" => return self.local.stat(first),
+                "fs:rename" => return self.local.rename(first, second),
+                "import:file" => {
+                    let local = self.local.read(first)?;
+                    return Ok(json!({"kind":"markdown","text":local["content"]}));
+                }
                 "fs:write" => {
                     return self
                         .local
@@ -124,7 +147,9 @@ impl Core {
                         candidate.session.patch_state(first);
                         Value::Null
                     }
-                    "draft:save" => candidate.recovery.save_draft(first)?,
+                    "draft:save" => candidate
+                        .recovery
+                        .save_draft(first, self.local.contains(&first["path"]))?,
                     "draft:delete" => candidate.recovery.delete_draft(first),
                     "history:save" => candidate.recovery.save_snapshot(first, second)?,
                     _ => unreachable!(),
@@ -153,9 +178,11 @@ impl Core {
             "draft:list" => Ok(w.recovery.drafts()),
             "history:list" => w.recovery.snapshots(first),
             "history:read" => w.recovery.read_snapshot(first, second),
-            "themes:list" | "theme:list" | "links:docs" | "links:backlinks" | "fs:articles" => {
-                Ok(json!([]))
-            }
+            "themes:list" | "theme:list" if args.is_empty() => self
+                .theme_workspace
+                .as_deref()
+                .map_or_else(|| Ok(json!([])), crate::folders::installed_themes),
+            "links:docs" | "links:backlinks" | "fs:articles" => Ok(json!([])),
             "dialog:openFolder"
             | "menu:data"
             | "menu:update"

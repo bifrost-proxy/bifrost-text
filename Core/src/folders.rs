@@ -302,3 +302,96 @@ fn flatten<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
         out.push(node);
     }
 }
+
+// App-owned theme folder. Reuse the same handle-relative traversal and refusal
+// of symlinks, junctions, and non-regular files as the document folder browser.
+pub(crate) fn installed_themes(workspace: &Path) -> Result<Value, &'static str> {
+    const MAX_THEME_BYTES: u64 = 64 * 1024;
+    if !workspace.join("themes").exists() {
+        return Ok(json!([]));
+    }
+    // Storage canonicalization gives Windows a verbatim *disk* path. Only
+    // normalize our own canonical profile; never relax the native picker API.
+    #[cfg(windows)]
+    let drive_path = {
+        use std::path::{Component, PathBuf, Prefix};
+        let mut components = workspace.components();
+        match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => {
+                    let mut ordinary = PathBuf::from(format!("{}:\\", char::from(drive)));
+                    if components.next() != Some(Component::RootDir) {
+                        return Err("主题工作区路径无效");
+                    }
+                    for part in components {
+                        if !matches!(part, Component::Normal(_)) {
+                            return Err("主题工作区路径无效");
+                        }
+                        ordinary.push(part.as_os_str());
+                    }
+                    ordinary
+                }
+                Prefix::Disk(_) => workspace.to_path_buf(),
+                _ => return Err("主题工作区必须在本地磁盘"),
+            },
+            _ => return Err("主题工作区必须在本地磁盘"),
+        }
+    };
+    #[cfg(windows)]
+    let workspace = drive_path.as_path();
+    let root = open_root(workspace)?;
+    let dir = open_child_dir(&root, "themes")?;
+    let mut seen = 0;
+    let mut entries = list(&dir, &mut seen, 512)?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut themes = Vec::new();
+    for (file, is_dir) in entries {
+        let Some(stem) = file.strip_suffix(".css").filter(|name| {
+            !name.is_empty() && !name.starts_with('.') && name.chars().count() <= 80
+        }) else {
+            continue;
+        };
+        if is_dir {
+            continue;
+        }
+        let Ok(handle) = open_child_file(&dir, &file) else {
+            continue;
+        };
+        let Ok((len, _)) = checked(&handle) else {
+            continue;
+        };
+        if len > MAX_THEME_BYTES {
+            continue;
+        }
+        let mut raw = Vec::with_capacity(len as usize);
+        if handle
+            .take(MAX_THEME_BYTES + 1)
+            .read_to_end(&mut raw)
+            .is_err()
+            || raw.len() as u64 > MAX_THEME_BYTES
+        {
+            continue;
+        }
+        let Ok(css) = String::from_utf8(raw) else {
+            continue;
+        };
+        if css.contains('\0') {
+            continue;
+        }
+        let css = css.trim_start_matches('\u{feff}');
+        let dark =
+            css.trim_start().starts_with("/* bdoc-theme: dark */") || stem.ends_with("-dark");
+        let hash = file.as_bytes().iter().fold(0xcbf29ce484222325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        });
+        let id = format!("custom-{hash:016x}");
+        if themes.iter().any(|t: &Value| t["id"] == id) {
+            continue;
+        }
+        themes.push(json!({"id":id,"name":stem,"kind":if dark {"dark"} else {"light"},"css":css}));
+        if themes.len() == 32 {
+            break;
+        }
+    }
+    Ok(json!(themes))
+}

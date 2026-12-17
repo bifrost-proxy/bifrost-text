@@ -23,13 +23,14 @@ pub struct Recovery {
     next_id: u64,
 }
 impl Recovery {
-    pub fn save_draft(&mut self, draft: &Value) -> Result<Value, &'static str> {
+    pub fn save_draft(&mut self, draft: &Value, granted_file: bool) -> Result<Value, &'static str> {
         let id = draft["id"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 512)
             .ok_or("草稿 ID 无效")?;
         let path = &draft["path"];
-        if !path.is_null() && !Documents::allowed(path) {
+        let virtual_path = path.is_null() || Documents::allowed(path);
+        if !(virtual_path || granted_file && path.is_string()) {
             return Err("草稿超出工作区");
         }
         let title = draft["title"]
@@ -53,7 +54,27 @@ impl Recovery {
         Value::Null
     }
     pub fn drafts(&self) -> Value {
-        json!(self.drafts.values().collect::<Vec<_>>())
+        let recovered: Vec<_> = self
+            .drafts
+            .values()
+            .cloned()
+            .map(|mut draft| {
+                if draft["path"].is_string() && !Documents::allowed(&draft["path"]) {
+                    // The approval belonged to the interrupted process.
+                    // Recover a new editable document, never a file grant.
+                    let title: String = draft["title"]
+                        .as_str()
+                        .unwrap_or("Markdown")
+                        .chars()
+                        .take(250)
+                        .collect();
+                    draft["title"] = json!(format!("{title}（恢复副本）"));
+                    draft["path"] = Value::Null;
+                }
+                draft
+            })
+            .collect();
+        json!(recovered)
     }
     pub fn save_snapshot(&mut self, path: &Value, content: &Value) -> Result<Value, &'static str> {
         let path = check_path(path)?;

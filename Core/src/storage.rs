@@ -39,6 +39,10 @@ impl Storage {
         Ok(Self { root, _lock: lock })
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn read<T: DeserializeOwned>(&self) -> Result<Option<T>, &'static str> {
         let path = self.root.join(STATE_FILE);
         let metadata = match fs::symlink_metadata(&path) {

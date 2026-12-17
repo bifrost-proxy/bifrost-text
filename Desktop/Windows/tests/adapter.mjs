@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import vm from 'node:vm';
 import { createBridge } from '../../../Bridge/Adapter/TauriPreview.mjs';
 const context = {
-  window: { ipc: { postMessage: body => process.stdout.write(body + '\n') } },
+  window: Object.assign(new EventTarget(), { ipc: { postMessage: body => process.stdout.write(body + '\n') } }),
   location: { href: 'http://bifrost.localhost/index.html' },
   setTimeout, clearTimeout, TextEncoder,
 };

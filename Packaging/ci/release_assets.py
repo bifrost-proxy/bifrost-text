@@ -13,6 +13,7 @@ ASSETS = ("bifrost-text-macos-arm64.zip", "bifrost-text-windows-x64.zip")
 MAC_CONTENTS = "bifrost-text.app/Contents/"
 MAC_EXE = MAC_CONTENTS + "MacOS/InkoraPreview"
 WIN_EXE = "bifrost-text.exe"
+MAC_BUNDLE_ID = "com.bifrost-proxy.bifrost-text.preview"
 
 
 def check_members(archive):
@@ -46,11 +47,15 @@ def check_mac(archive, version):
     info = plistlib.loads(archive.read(plist))
     if (info.get("CFBundleExecutable") != MAC_EXE.split("/")[-1] or
             info.get("CFBundlePackageType") != "APPL" or
+            info.get("CFBundleIdentifier") != MAC_BUNDLE_ID or
+            info.get("CFBundleDisplayName") != "Bdoc" or
             info.get("CFBundleShortVersionString") != version):
         raise ValueError("macOS bundle metadata does not match executable and VERSION")
 
 
-def check_windows(archive):
+def check_windows(archive, version):
+    if "VERSION" not in archive.namelist() or archive.read("VERSION") != (version + "\n").encode("ascii"):
+        raise ValueError("Windows package VERSION does not match tag")
     if WIN_EXE not in archive.namelist():
         raise ValueError("Missing Windows executable")
     with archive.open(WIN_EXE) as app:
@@ -93,7 +98,7 @@ def manifest(root, tag, version_file):
                 check_mac(archive, version)
                 prefix = MAC_CONTENTS + "Resources/"
             else:
-                check_windows(archive)
+                check_windows(archive, version)
                 prefix = ""
             for filename, text in texts.items():
                 member = prefix + filename

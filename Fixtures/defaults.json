@@ -11,10 +11,10 @@
       "recoverDrafts": true,
       "keepHistory": true,
       "historyLimit": 40,
-      "saveRecent": false
+      "saveRecent": true
     },
     "appearance": {
-      "themeMode": "light",
+      "themeMode": "system",
       "lightTheme": "xuan",
       "darkTheme": "mo",
       "fontSize": 16,
