@@ -1,0 +1,49 @@
+name: Isolated Bdoc macOS Quit verification (no release)
+on:
+  push:
+    branches: [verify/bdoc-quit-78230a5]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Probe system UI automation authorization without prompting
+        id: probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc .github/verify/bdoc-macos-quit.swift -o "$RUNNER_TEMP/bdoc-quit-ui"
+          code=0
+          "$RUNNER_TEMP/bdoc-quit-ui" --preflight || code=$?
+          case "$code" in
+            0) echo "can_test=true" >> "$GITHUB_OUTPUT" ;;
+            77) echo "BLOCKED: this runner does not grant accessibility/event posting to the probe." ;;
+            *) exit "$code" ;;
+          esac
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: steps.probe.outputs.can_test == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49969914949
+          name: verified-packages
+          path: verified-package
+      - name: Exercise the production Command-Q dialogs
+        if: steps.probe.outputs.can_test == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd verified-package
+          shasum -a 256 --check SHA256SUMS.txt
+          dir="$(mktemp -d)"
+          ditto -x -k bifrost-text-macos-arm64.zip "$dir"
+          app="$dir/bifrost-text.app"
+          codesign --verify --strict "$app"
+          "$RUNNER_TEMP/bdoc-quit-ui" "$app"
