@@ -75,6 +75,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var openAttempts = 0
     private var recordOnRead: Set<String> = []
     private var rejectedOpenNames: [String] = []
+    private var openErrorAlert: NSAlert?
     private weak var lastKeyEditor: PreviewApplication?
     private var deferredAppOpens: [URL] = []
     private var hostWorkspace: URL?
@@ -365,14 +366,17 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
 
     private func presentRejectedOpens() {
         guard !hideWindow, !editorClosed, !rejectedOpenNames.isEmpty,
-              let window, window.attachedSheet == nil else { return }
+              let window, window.attachedSheet == nil, openErrorAlert == nil else { return }
         let names = rejectedOpenNames.joined(separator:"、")
         rejectedOpenNames.removeAll()
         let alert = NSAlert()
         alert.messageText = "无法打开文档"
         alert.informativeText = names + "\n请确认文件存在、可读，且是 UTF-8 编码的 Markdown 或文本。"
         alert.addButton(withTitle:"确定")
-        alert.beginSheetModal(for:window)
+        openErrorAlert = alert
+        alert.beginSheetModal(for:window) { [weak self] _ in
+            self?.openErrorAlert = nil
+        }
     }
 
     private func sendOpenBatch(_ deliveries:[(ApprovedOpen,String)], on web:WKWebView, token:UUID) {
@@ -609,11 +613,16 @@ extension PreviewApplication {
                 }
                 application(NSApp,open:[files[3],files[3]])
                 try await until("Surviving child did not become visible and open its file once") {
-                    guard !survivor.window.isMiniaturized && survivor.window.isVisible else { return false }
+                    guard !survivor.window.isMiniaturized, survivor.window.isVisible,
+                          NSApp.keyWindow === survivor.window else { return false }
                     return try await opened(survivor,"survivor")
                 }
 
+                print("MAC_OPEN_ROUTING_PROGRESS live child and no-key restoration verified")
+                fflush(stdout)
                 application(NSApp,open:[files[4]])
+                print("MAC_OPEN_ROUTING_PROGRESS rejected file dispatched")
+                fflush(stdout)
                 guard survivor.openDelivery == nil, survivor.approvedOpenQueue.isEmpty,
                       try await denied(survivor,files[4]),
                       try await opened(survivor,"survivor") else {
@@ -622,16 +631,13 @@ extension PreviewApplication {
                 try await until("The surviving editor did not show its own rejection") {
                     survivor.window.attachedSheet != nil
                 }
-                @MainActor func labels(_ view:NSView) -> [String] {
-                    let own = (view as? NSTextField).map { [$0.stringValue] } ?? []
-                    return own + view.subviews.flatMap { labels($0) }
-                }
-                guard let sheet = survivor.window.attachedSheet, let content = sheet.contentView,
-                      labels(content).contains(where:{$0.contains("invalid.md") && !$0.contains(profile.path)}),
+                guard let alert = survivor.openErrorAlert, alert.window === survivor.window.attachedSheet,
+                      alert.informativeText.contains("invalid.md"), !alert.informativeText.contains(profile.path),
                       window.attachedSheet == nil else {
                     throw NSError(domain:"Rejection was not a basename-only sheet owned by the selected editor",code:1)
                 }
-                survivor.window.endSheet(sheet)
+                alert.buttons.first?.performClick(nil)
+                try await until("Rejection sheet did not dismiss") { survivor.window.attachedSheet == nil }
                 let names = recent?.entries.map(\.filename) ?? []
                 guard names.sorted() == ["active.md","cold.md","queued.md","survivor.md"] else {
                     throw NSError(domain:"Missing, duplicate, or history-only file: \(names)",code:1)
