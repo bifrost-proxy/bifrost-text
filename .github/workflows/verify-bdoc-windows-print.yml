@@ -1,0 +1,52 @@
+name: Isolated Bdoc Windows system Print verification (no release)
+on:
+  push:
+    branches: [verify/bdoc-system-print-cc26fe2]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prove genuine native UI Automation first
+        id: probe
+        shell: pwsh
+        run: |
+          & powershell.exe -NoProfile -STA -File .github/verify/bdoc-system-print.ps1 -Stage Probe
+          if ($LASTEXITCODE -eq 77) { Write-Host 'Stopping before launching Bdoc.'; exit 0 }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'can_test=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: steps.probe.outputs.can_test == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49973317518
+          name: verified-packages
+          path: verified-package
+      - name: Open and cancel the system Print dialog from the verified production package
+        id: production
+        if: steps.probe.outputs.can_test == 'true'
+        shell: pwsh
+        run: |
+          $listed = Get-Content verified-package/SHA256SUMS.txt |
+            Where-Object { $_ -match '^[a-f0-9]{64}  bifrost-text-windows-x64.zip$' }
+          $zip = (Resolve-Path verified-package/bifrost-text-windows-x64.zip).Path
+          if (!$listed -or (Get-FileHash $zip).Hash -ne $listed.Substring(0,64)) {
+            throw 'The production ZIP did not match the original verified manifest'
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'bdoc-existing-print-package'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          & powershell.exe -NoProfile -STA -File .github/verify/bdoc-system-print.ps1 -Stage Production -Package (Join-Path $extract 'bifrost-text.exe') -Evidence (Join-Path $env:RUNNER_TEMP 'bdoc-print-evidence')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.production.outcome == 'success'
+        with:
+          name: synthetic-system-print-evidence
+          path: ${{ runner.temp }}/bdoc-print-evidence/*.png
+          if-no-files-found: error
+          retention-days: 3
