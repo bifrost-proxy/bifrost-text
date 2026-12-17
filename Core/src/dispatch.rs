@@ -147,7 +147,9 @@ impl Core {
                         candidate.session.patch_state(first);
                         Value::Null
                     }
-                    "draft:save" => candidate.recovery.save_draft(first)?,
+                    "draft:save" => candidate
+                        .recovery
+                        .save_draft(first, self.local.contains(&first["path"]))?,
                     "draft:delete" => candidate.recovery.delete_draft(first),
                     "history:save" => candidate.recovery.save_snapshot(first, second)?,
                     _ => unreachable!(),

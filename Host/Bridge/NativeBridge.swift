@@ -16,6 +16,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     // Only supplied by the extracted-package test, never by renderer input.
     var importFixture: (input: URL, output: URL, reopen: Bool)?
     var diagnosticSaveDestination: URL?
+    var diagnosticSlowBoot = false
+    var openPathsReady: (() -> Void)?
     var diagnosticThemeFolderOpener: ((URL) -> Bool)?
     var desktopNewWindow: (([URL]) -> Bool)?
     var desktopClose: ((Bool) -> Void)?
@@ -135,6 +137,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                    else { self.respond(value ?? NSNull(),replyHandler) }
                }) { return }
             switch channel {
+            case "app:open-paths-ready":
+                guard let args = request["args"] as? [Any], args.isEmpty else {
+                    replyHandler(nil,"无效的文档事件握手"); return
+                }
+                openPathsReady?()
+                respond(NSNull(),replyHandler)
+                return
             case "window:new":
                 guard let args=request["args"] as? [[String:Any]], args.count==1,
                       args[0].keys.allSatisfy({$0=="files"}) else { replyHandler(nil,"无效的新窗口参数"); return }
@@ -338,6 +347,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             default: break
             }
         }
-        replyHandler(response, nil)
+        if diagnosticSlowBoot,
+           let request = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+           request["channel"] as? String == "window:init" {
+            DispatchQueue.main.asyncAfter(deadline:.now()+4.8) { replyHandler(response,nil) }
+        } else {
+            replyHandler(response,nil)
+        }
     }
 }

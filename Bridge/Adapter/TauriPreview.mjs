@@ -5,7 +5,36 @@ export function createBridge() {
   const native = window.webkit.messageHandlers.inkoraCore;
   const events = createHostEvents();
   Object.defineProperty(window, '__inkoraNativeMenu', {value: events.command});
-  Object.defineProperty(window, '__inkoraNativeEvent', {value: events.event});
+
+  // The transport listener attaches at module load, before the pinned
+  // renderer's Open Documents consumer finishes restoring its session.
+  let rendererBridge;
+  let openConsumers = 0;
+  Object.defineProperty(window, 'inkoraBridge', {
+    get: () => rendererBridge,
+    set(bridge) {
+      rendererBridge = bridge;
+      if (typeof bridge?.on !== 'function') return;
+      rendererBridge = {...bridge, on(channel, listener) {
+        const remove = bridge.on(channel, listener);
+        if (channel !== 'app:open-paths') return remove;
+        if (++openConsumers === 1) {
+          native.postMessage(JSON.stringify({channel: 'app:open-paths-ready', args: []})).catch(() => {});
+        }
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          --openConsumers;
+          return remove();
+        };
+      }};
+    },
+  });
+  Object.defineProperty(window, '__inkoraNativeEvent', {
+    value: (channel, value) => (channel !== 'app:open-paths' || openConsumers > 0) &&
+      events.event(channel, value),
+  });
   return Object.freeze({
     metadata: Object.freeze({ currentWindow: { label: 'main' }, currentWebview: { label: 'main' } }),
     transformCallback: events.register,

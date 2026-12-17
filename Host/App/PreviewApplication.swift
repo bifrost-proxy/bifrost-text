@@ -69,6 +69,8 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var recent: RecentDocuments?
     private var saveRecent = false
     private var catalogReady = false
+    private var openConsumerReady = false
+    private var diagnosticOpenDeliveries = 0
     private struct ApprovedOpen {
         let url: URL
         let reroute: Bool
@@ -132,6 +134,15 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
         self.bridge=bridge
         lockedRestoreBridge = nil
+        if snapshotOnly, let profile {
+            if coordinator == nil, args.contains("--verify-delayed-file-open") {
+                bridge.diagnosticSlowBoot = true
+                enqueueOpen([profile.appendingPathComponent("延时打开.md")])
+            }
+            if coordinator != nil, args.contains("--verify-file-draft-save") {
+                bridge.diagnosticSaveDestination = profile.appendingPathComponent("恢复文件.md")
+            }
+        }
         if snapshotOnly, let profile,
            args.contains("--verify-child-draft-seed") || args.contains("--verify-child-draft-restore") {
             bridge.diagnosticThemeFolderOpener = { [weak self] url in
@@ -175,6 +186,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
         bridge.desktopClose = { [weak self] confirmed in self?.finishClose(confirmed) }
         bridge.desktopThemeList = { [weak self] value in self?.menus.updateCustomThemes(value) }
+        bridge.openPathsReady = { [weak self] in
+            self?.openConsumerReady = true
+            self?.drainOpenQueue()
+        }
         bridge.desktopMenu = { [weak self] channel, value in
             guard let self else { return false }
             if channel == "menu:data" {
@@ -221,7 +236,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
               !snapshotOnly || CommandLine.arguments.contains("--verify-multi-window") ||
               CommandLine.arguments.contains("--verify-child-draft-seed") ||
               CommandLine.arguments.contains("--verify-child-draft-restore") ||
-              CommandLine.arguments.contains("--verify-open-routing") else { return nil }
+              CommandLine.arguments.contains("--verify-open-routing") ||
+              CommandLine.arguments.contains("--verify-file-draft-seed") ||
+              CommandLine.arguments.contains("--verify-file-draft-restore") else { return nil }
         let child=PreviewApplication(root,nil,snapshotOnly,hideWindow:hideWindow)
         child.coordinator=self
         child.windowID=id
@@ -345,7 +362,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     }
 
     private func drainOpenQueue() {
-        guard !editorClosed, closePending == nil, catalogReady, let bridge, let web,
+        guard !editorClosed, closePending == nil, catalogReady, openConsumerReady, let bridge, let web,
               openDelivery == nil, !approvedOpenQueue.isEmpty else { return }
         let batch = takeOpenQueue()
         let attempt = UUID()
@@ -400,6 +417,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             guard openDelivery == token else { return }
             switch result {
             case .success(let value) where value as? Bool == true:
+                if snapshotOnly && CommandLine.arguments.contains("--verify-delayed-file-open") {
+                    diagnosticOpenDeliveries += 1
+                }
                 openDelivery = nil
                 openAttempts = 0
                 if editorClosed { appRoot.routeApplicationOpens(takeOpenQueue().filter(\.reroute).map(\.url)) }
@@ -520,7 +540,16 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
         let args = CommandLine.arguments
         let checkingRecovery = snapshotOnly && args.contains("--verify-child-draft-restore")
-        if !snapshotOnly || checkingRecovery { restoreChildWindows() }
+        let checkingFileRecovery = snapshotOnly && args.contains("--verify-file-draft-restore")
+        if !snapshotOnly || checkingRecovery || checkingFileRecovery { restoreChildWindows() }
+        if snapshotOnly && (checkingFileRecovery || args.contains("--verify-file-draft-seed")) {
+            if coordinator == nil { verifyFileBackedChild(reopen:checkingFileRecovery) }
+            return
+        }
+        if snapshotOnly && args.contains("--verify-delayed-file-open") {
+            if coordinator == nil { verifyDelayedOpen() }
+            return
+        }
         if snapshotOnly && args.contains("--verify-open-routing") {
             if coordinator == nil { verifyOpenRouting() }
             return
@@ -661,6 +690,134 @@ extension PreviewApplication {
                 }
                 previewFail("Open routing evidence: \(error)")
             }
+        }
+    }
+
+    @MainActor private func verifyFileBackedChild(reopen:Bool) {
+        Task { @MainActor in
+            do {
+                guard let profile = hostWorkspace else { throw NSError(domain:"Isolated file fixture missing",code:1) }
+                let source = profile.appendingPathComponent("原文件.md")
+                @MainActor func until(_ reason:String,_ check:@MainActor () async throws -> Bool) async throws {
+                    for _ in 0..<220 {
+                        if try await check() { return }
+                        try await Task.sleep(nanoseconds:50_000_000)
+                    }
+                    throw NSError(domain:reason,code:1)
+                }
+                try await until("Root editor not ready") { self.catalogReady && self.openConsumerReady }
+                if !reopen && addWindow(inherit:bridge?.currentSettings(),files:[source]) == nil {
+                    throw NSError(domain:"Could not open the selected fixture in a child",code:1)
+                }
+                try await until("File draft child missing or duplicated") {
+                    self.children.count == 1 && self.children.values.first?.openConsumerReady == true
+                }
+                guard let child = children.values.first else { throw NSError(domain:"No fixture child",code:1) }
+                if reopen {
+                    try await until("Recovered file copy not uniquely editable") {
+                        try await child.web.callAsyncJavaScript("""
+                            const editor=document.querySelector('.pane.is-active .ProseMirror[contenteditable=true]');
+                            const matches=[...document.querySelectorAll('.tab .tab-title')].filter(e=>e.textContent.includes('恢复副本'));
+                            return editor?.textContent.includes('未保存文件内容') === true && matches.length === 1 &&
+                                matches[0].closest('.tab').classList.contains('is-dirty');
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    let denied = try await child.web.callAsyncJavaScript("""
+                        const invoke=(channel,args)=>window.__TAURI_INTERNALS__.invoke('ipc',{channel,args});
+                        const alias=path.startsWith('/private/var/') ? path.slice(8) :
+                            (path.startsWith('/var/') ? '/private'+path : path);
+                        for(const id of new Set([path,alias])) {
+                            for(const [channel,args] of [['fs:read',[id]],['fs:write',[id,'Unexpected overwrite']]]) {
+                                try {await invoke(channel,args); return false;} catch {}
+                            }
+                        }
+                        return true;
+                        """,arguments:["path":source.resolvingSymlinksInPath().path],in:nil,contentWorld:.page)
+                    guard denied as? Bool == true else { throw NSError(domain:"Restored file was implicitly granted",code:1) }
+                    if CommandLine.arguments.contains("--verify-file-draft-save") {
+                        @MainActor func target(_ menu:NSMenu) -> NSMenuItem? {
+                            for item in menu.items {
+                                if item.representedObject as? [String] == ["file.saveAs"] { return item }
+                                if let submenu=item.submenu, let found=target(submenu) { return found }
+                            }
+                            return nil
+                        }
+                        guard let item=target(child.menus.menu),item.isEnabled,let action=item.action,
+                              NSApp.sendAction(action,to:item.target,from:item) else {
+                            throw NSError(domain:"Save As unavailable for recovered copy",code:1)
+                        }
+                        try await until("Recovered file copy did not save to the new destination") {
+                            try await child.web.callAsyncJavaScript("""
+                                return document.querySelector('.tab.is-active')?.textContent.includes('恢复文件.md') === true;
+                                """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                        }
+                    }
+                    print("MAC_FILE_DRAFT_OK recovered one detached copy")
+                    fflush(stdout); NSApp.terminate(nil)
+                } else {
+                    try await until("Selected Markdown did not reach the child editor") {
+                        try await child.web.callAsyncJavaScript("""
+                            return document.querySelector('.pane.is-active .ProseMirror[contenteditable=true] h1')?.textContent === '原始文件';
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    let inserted = try await child.web.callAsyncJavaScript("""
+                        const editor=document.querySelector('.pane.is-active .ProseMirror[contenteditable=true]');
+                        const range=document.createRange();
+                        range.selectNodeContents(editor.querySelector('p'));
+                        range.collapse(false);
+                        editor.focus();
+                        const selection=window.getSelection();
+                        selection.removeAllRanges(); selection.addRange(range);
+                        return document.execCommand('insertText',false,'未保存文件内容');
+                        """,arguments:[:],in:nil,contentWorld:.page)
+                    guard inserted as? Bool == true else { throw NSError(domain:"File-backed edit failed",code:1) }
+                    try await until("Renderer never persisted its dirty file-backed edit") {
+                        try await child.web.callAsyncJavaScript("""
+                            const drafts=await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'draft:list',args:[]});
+                            return drafts.filter(d=>d.content.includes('未保存文件内容')).length === 1;
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    print("MAC_FILE_DRAFT_SEEDED")
+                    fflush(stdout) // The external test now checks disk and kills this process.
+                }
+            } catch { previewFail("File-backed draft evidence: \(error)") }
+        }
+    }
+
+    @MainActor private func verifyDelayedOpen() {
+        Task { @MainActor in
+            do {
+                @MainActor func until(_ reason:String,_ check:@MainActor () async throws -> Bool) async throws {
+                    for _ in 0..<200 {
+                        if try await check() { return }
+                        try await Task.sleep(nanoseconds:50_000_000)
+                    }
+                    throw NSError(domain:reason,code:1)
+                }
+                try await until("The menu catalog did not arrive before the delayed renderer boot") { self.catalogReady }
+                guard !openConsumerReady, approvedOpenQueue.count == 1, openDelivery == nil,
+                      let url=approvedOpenQueue.first?.url else {
+                    throw NSError(domain:"The transport drained before the delayed editor attached its consumer",code:1)
+                }
+                let refused = try await web.callAsyncJavaScript("""
+                    return window.__inkoraNativeEvent('app:open-paths',{files:[path]}) === false;
+                    """,arguments:["path":url.path],in:nil,contentWorld:.page)
+                guard refused as? Bool == true else {
+                    throw NSError(domain:"A generic Tauri listener falsely acknowledged Open Documents",code:1)
+                }
+                try await until("The delayed editor did not consume the approved document") {
+                    try await self.web.callAsyncJavaScript("""
+                        const editor=document.querySelector('.pane.is-active .ProseMirror h1');
+                        return editor?.textContent === '延时打开' &&
+                            [...document.querySelectorAll('.tab .tab-title')].filter(e=>e.textContent==='延时打开.md').length===1;
+                        """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                }
+                guard diagnosticOpenDeliveries == 1, approvedOpenQueue.isEmpty else {
+                    throw NSError(domain:"Expected a single acknowledged delivery",code:1)
+                }
+                print("MAC_DELAYED_OPEN_OK catalog-before-consumer exactly-once")
+                fflush(stdout); NSApp.terminate(nil)
+            } catch { previewFail("Delayed open evidence: \(error)") }
         }
     }
 

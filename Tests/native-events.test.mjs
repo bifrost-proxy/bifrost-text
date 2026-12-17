@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHostEvents} from '../Bridge/Adapter/HostEvents.mjs';
+import {createBridge} from '../Bridge/Adapter/TauriPreview.mjs';
 test('only built-in file menu commands dispatch to the recovered UI',()=>{
   const events=createHostEvents(), received=[];
   const id=events.register(x=>received.push(x.payload.args[0]));
@@ -34,4 +35,35 @@ test('catalog options dispatch safely and preserve the native event namespace',(
   assert.deepEqual(payloads.map(x=>x.args),[
     ['view.split'],['file.encoding:utf-8'],['theme.set','dusk'],['theme.set','custom-0123456789abcdef'],['codeTheme.set',''],[true]
   ]);
+});
+
+test('Open Documents cannot be acknowledged by just the generic Tauri listener', async()=>{
+  const nativeCalls=[], delivered=[], consumers=new Map();
+  const previous=globalThis.window;
+  try {
+    globalThis.window={webkit:{messageHandlers:{inkoraCore:{async postMessage(raw) {
+      nativeCalls.push(JSON.parse(raw));
+      return '{"ok":true,"value":null}';
+    }}}}};
+    const tauri=createBridge();
+    const handler=tauri.transformCallback(({payload})=>consumers.get(payload.channel)?.(...payload.args));
+    await tauri.invoke('plugin:event|listen',{event:'inkora',handler});
+    window.inkoraBridge={on(channel,fn) {
+      consumers.set(channel,fn);
+      return ()=>consumers.delete(channel);
+    }};
+    const payload={files:['/temporary/approved.md']};
+    assert.equal(window.__inkoraNativeEvent('app:open-paths',payload),false);
+    assert.deepEqual(nativeCalls,[]);
+    const remove=window.inkoraBridge.on('app:open-paths',event=>delivered.push(event));
+    assert.deepEqual(nativeCalls,[{channel:'app:open-paths-ready',args:[]}]);
+    assert.equal(window.__inkoraNativeEvent('app:open-paths',payload),true);
+    assert.deepEqual(delivered,[{...payload,folder:null}]);
+    remove();
+    remove(); // Renderer cleanup may be called more than once.
+    assert.equal(window.__inkoraNativeEvent('app:open-paths',payload),false);
+  } finally {
+    if (previous===undefined) delete globalThis.window;
+    else globalThis.window=previous;
+  }
 });

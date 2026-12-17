@@ -454,6 +454,36 @@ fn child_themes_are_scoped_to_its_own_app_profile() {
 }
 
 #[test]
+fn chosen_file_drafts_persist_as_detached_copies_without_reviving_approval() {
+    let root = Temp::new();
+    let source = root.0.join("笔记.md");
+    std::fs::write(&source, "# 原件\n").unwrap();
+    let mut opened = root.open().unwrap();
+    let draft = |path: &std::path::Path| {
+        json!({"id":"selected","path":path,"title":"笔记.md","content":"# 修改后\n"})
+    };
+    assert!(call(&mut opened, "draft:save", json!([draft(&source)])).is_err());
+    let grant = opened.grant_local_file(&source, true, false).unwrap();
+    let scoped = draft(std::path::Path::new(&grant));
+    call(&mut opened, "draft:save", json!([scoped])).unwrap();
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "# 原件\n");
+    let on_disk: Value =
+        serde_json::from_slice(&std::fs::read(root.0.join("workspace-v1.json")).unwrap()).unwrap();
+    assert_eq!(on_disk["recovery"]["drafts"]["selected"]["path"], grant);
+    drop(opened);
+
+    let mut reopened = root.open().unwrap();
+    assert!(call(&mut reopened, "fs:read", json!([grant])).is_err());
+    assert!(call(&mut reopened, "fs:write", json!([grant, "overwrite"])).is_err());
+    let copies = call(&mut reopened, "draft:list", json!([])).unwrap();
+    assert_eq!(copies.as_array().unwrap().len(), 1);
+    assert_eq!(copies[0]["id"], "selected");
+    assert_eq!(copies[0]["path"], Value::Null);
+    assert_eq!(copies[0]["title"], "笔记.md（恢复副本）");
+    assert_eq!(copies[0]["content"], "# 修改后\n");
+}
+
+#[test]
 fn chosen_file_rename_transfers_grant_and_never_overwrites() {
     let temp = Temp::new();
     let src = temp.0.join("原 文件.md");
