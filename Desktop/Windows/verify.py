@@ -22,6 +22,22 @@ def run(*args, env=None, timeout=None):
     subprocess.run(args, cwd=HERE, check=True, env=env, timeout=timeout)
 
 
+def is_disappearing_webview_entry(directory, error):
+    # WebView2 replaces preference files atomically. Between scandir and
+    # unlink, a descendant can disappear even after the editor process exits.
+    if not isinstance(error, FileNotFoundError) or getattr(error, "winerror", None) not in (2, 3):
+        return False
+    filename = getattr(error, "filename", None)
+    if not filename:
+        return False
+    try:
+        parts = Path(filename).relative_to(directory).parts
+    except ValueError:
+        return False
+    return (len(parts) >= 4 and parts[0].startswith("bifrost-text-smoke-")
+            and parts[1:3] == ("webview", "EBWebView") and ".." not in parts)
+
+
 @contextmanager
 def verification_directory():
     directory = Path(tempfile.mkdtemp(prefix="bifrost-text-"))
@@ -29,14 +45,16 @@ def verification_directory():
         yield directory
     finally:
         # WebView2 subprocesses can still be writing profile logs after the
-        # editor exits. Retry sharing violations and non-empty directories.
+        # editor exits. Retry temporary locks and WebView2-only path races.
         deadline = time.monotonic() + 15
         while True:
             try:
                 shutil.rmtree(directory)
                 break
             except OSError as error:
-                if getattr(error, "winerror", None) not in (32, 145) or time.monotonic() >= deadline:
+                retryable = (getattr(error, "winerror", None) in (32, 145)
+                             or is_disappearing_webview_entry(directory, error))
+                if not retryable or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.25)
 

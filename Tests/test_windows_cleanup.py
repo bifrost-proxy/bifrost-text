@@ -1,5 +1,6 @@
 """Exercise WebView2 cleanup races without launching a desktop."""
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from Desktop.Windows import verify
@@ -36,6 +37,27 @@ class WindowsCleanup(unittest.TestCase):
             with self.assertRaises(PermissionError), verify.verification_directory():
                 pass
         self.sleep.assert_not_called()
+
+    def test_webview_removing_its_child_during_cleanup_retries(self):
+        child = Path("test-profile/bifrost-text-smoke-123/webview/EBWebView/Default/Secure Preferences.tmp")
+        error = FileNotFoundError(2, "WebView2 moved a preference file", str(child))
+        error.winerror = 2
+        self.rmtree.side_effect = [error, None]
+        with verify.verification_directory() as path:
+            pass
+        self.assertEqual(self.rmtree.call_count, 2)
+        self.rmtree.assert_called_with(path)
+        self.sleep.assert_called_once()
+
+    def test_missing_root_or_unrelated_child_fails_immediately(self):
+        for name in ("test-profile", "test-profile/release.zip", "other/bifrost-text-smoke-a/webview/EBWebView/file"):
+            with self.subTest(name=name):
+                error = FileNotFoundError(2, "Unexpected missing path", name)
+                error.winerror = 2
+                self.rmtree.side_effect = error
+                with self.assertRaises(FileNotFoundError), verify.verification_directory():
+                    pass
+                self.sleep.assert_not_called()
 
     def test_other_errors_fail_immediately(self):
         self.rmtree.side_effect = PermissionError("access denied")
