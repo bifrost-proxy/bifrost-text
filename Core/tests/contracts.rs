@@ -459,9 +459,7 @@ fn chosen_file_drafts_persist_as_detached_copies_without_reviving_approval() {
     let source = root.0.join("笔记.md");
     std::fs::write(&source, "# 原件\n").unwrap();
     let mut opened = root.open().unwrap();
-    let draft = |path: &std::path::Path| {
-        json!({"id":"selected","path":path,"title":"笔记.md","content":"# 修改后\n"})
-    };
+    let draft = |path: &std::path::Path| json!({"id":"selected","path":path,"title":"笔记.md","content":"# 修改后\n"});
     assert!(call(&mut opened, "draft:save", json!([draft(&source)])).is_err());
     let grant = opened.grant_local_file(&source, true, false).unwrap();
     let scoped = draft(std::path::Path::new(&grant));
