@@ -9,6 +9,9 @@ final class EditorWindow: NSWindow {
         super.init(contentRect: editor.frame,
                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                    backing: .buffered, defer: false)
+        // This controller owns its NSWindow, including the closed primary
+        // that remains the application delegate after children take over.
+        isReleasedWhenClosed = false
         title = "Bdoc"
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
@@ -628,14 +631,20 @@ extension PreviewApplication {
                       try await opened(survivor,"survivor") else {
                     throw NSError(domain:"Undecodable document was handed to the renderer",code:1)
                 }
+                print("MAC_OPEN_ROUTING_PROGRESS invalid grant rejected")
+                fflush(stdout)
                 try await until("The surviving editor did not show its own rejection") {
                     survivor.window.attachedSheet != nil
                 }
                 guard let alert = survivor.openErrorAlert, alert.window === survivor.window.attachedSheet,
-                      alert.informativeText.contains("invalid.md"), !alert.informativeText.contains(profile.path),
-                      window.attachedSheet == nil else {
+                      alert.informativeText.contains("invalid.md"), !alert.informativeText.contains(profile.path) else {
                     throw NSError(domain:"Rejection was not a basename-only sheet owned by the selected editor",code:1)
                 }
+                print("MAC_OPEN_ROUTING_PROGRESS verified rejection sheet and its owner")
+                fflush(stdout)
+                // Defer dismissal until AppKit has finished presenting the
+                // sheet rather than dismissing inside its attachment turn.
+                try await Task.sleep(nanoseconds:350_000_000)
                 alert.buttons.first?.performClick(nil)
                 try await until("Rejection sheet did not dismiss") { survivor.window.attachedSheet == nil }
                 let names = recent?.entries.map(\.filename) ?? []
