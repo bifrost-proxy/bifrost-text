@@ -440,7 +440,7 @@ extension PreviewApplication {
                         ($0.representedObject as? [String])?.first == "desktop.recent"
                     }.map(\.title)
                 }
-                @MainActor func checkSharedTheme(_ host: PreviewApplication) async throws {
+                @MainActor func checkSharedTheme(_ host: PreviewApplication, at location: String) async throws {
                     @MainActor func themeID() -> String? {
                         items(host.menus.menu).compactMap { item in
                             (item.representedObject as? [String]).flatMap { parts in
@@ -448,7 +448,16 @@ extension PreviewApplication {
                             }
                         }.first
                     }
-                    try await until("Shared custom theme missing in native menu") { themeID() != nil }
+                    do {
+                        try await until("Shared custom theme missing: "+location) { themeID() != nil }
+                    } catch {
+                        let names = try? await host.web.callAsyncJavaScript("""
+                            const list=await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'themes:list',args:[]});
+                            return list.map(t=>t.name).join(',');
+                            """,arguments:[:],in:nil,contentWorld:.page)
+                        let state = names as? String ?? "<theme list request failed>"
+                        throw NSError(domain:"Missing native theme in \(location); Core themes: \(state)",code:1)
+                    }
                     guard let id = themeID() else { throw NSError(domain:"Theme ID missing",code:1) }
                     try press("theme.openFolder",host)
                     try await until("Open Theme Folder did not route to the app profile") {
@@ -512,19 +521,19 @@ extension PreviewApplication {
                         }
                     }
                     print("MAC_CHILD_RECENT_OK enabled=\(savesRecent) saved=\(saving)")
-                    try await checkSharedTheme(child)
+                    try await checkSharedTheme(child,at:"recovered child")
                     print("MAC_CHILD_THEME_OK restored window")
                     print("MAC_CHILD_DRAFT_OK one child one persisted draft")
                     fflush(stdout); NSApp.terminate(nil)
                 } else {
-                    try await checkSharedTheme(self)
+                    try await checkSharedTheme(self,at:"root")
                     try await until("Authorized Recent fixture was not recorded") {
                         shownRecents(self).contains { $0.contains("预置记录.md") }
                     }
                     try press("file.newWindow",self)
                     try await until("Child catalog") { self.children.count == 1 && self.children.values.first?.catalogReady == true }
                     guard let child = children.values.first else { throw NSError(domain:"No child",code:1) }
-                    try await checkSharedTheme(child)
+                    try await checkSharedTheme(child,at:"fresh child")
                     print("MAC_CHILD_THEME_OK root and fresh child")
                     if !savesRecent {
                         let disabled = try await child.web.callAsyncJavaScript("""

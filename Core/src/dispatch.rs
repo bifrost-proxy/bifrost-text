@@ -36,17 +36,17 @@ impl Core {
         // profile's themes. Never let the renderer select another profile.
         let theme_workspace = storage.as_ref().map(|storage| {
             let own = storage.root();
-            let profile = fixture["themeWorkspace"].as_str().map(Path::new);
-            profile
+            fixture["themeWorkspace"]
+                .as_str()
+                .and_then(|path| Path::new(path).canonicalize().ok())
                 .filter(|profile| {
-                    own == *profile
+                    own == profile
                         || own.parent().is_some_and(|dir| {
                             dir.file_name().is_some_and(|name| name == "windows")
-                                && dir.parent() == Some(*profile)
+                                && dir.parent() == Some(profile.as_path())
                         })
                 })
-                .unwrap_or(own)
-                .to_path_buf()
+                .unwrap_or_else(|| own.to_path_buf())
         });
         let mut workspace: Workspace = match &storage {
             Some(s) => s.read()?,
