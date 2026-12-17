@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Workspace {
@@ -20,6 +20,7 @@ struct Workspace {
 pub struct Core {
     workspace: Workspace,
     storage: Option<Storage>,
+    theme_workspace: Option<PathBuf>,
     local: LocalFiles,
     folders: Folders,
 }
@@ -31,6 +32,22 @@ impl Core {
             .as_str()
             .map(|path| Storage::open(Path::new(path)))
             .transpose()?;
+        // The native host may point a secondary window at its own app
+        // profile's themes. Never let the renderer select another profile.
+        let theme_workspace = storage.as_ref().map(|storage| {
+            let own = storage.root();
+            let profile = fixture["themeWorkspace"].as_str().map(Path::new);
+            profile
+                .filter(|profile| {
+                    own == *profile
+                        || own.parent().is_some_and(|dir| {
+                            dir.file_name().is_some_and(|name| name == "windows")
+                                && dir.parent() == Some(*profile)
+                        })
+                })
+                .unwrap_or(own)
+                .to_path_buf()
+        });
         let mut workspace: Workspace = match &storage {
             Some(s) => s.read()?,
             None => None,
@@ -60,6 +77,7 @@ impl Core {
         Ok(Self {
             workspace,
             storage,
+            theme_workspace,
             local: LocalFiles::default(),
             folders: Folders::default(),
         })
@@ -158,10 +176,10 @@ impl Core {
             "draft:list" => Ok(w.recovery.drafts()),
             "history:list" => w.recovery.snapshots(first),
             "history:read" => w.recovery.read_snapshot(first, second),
-            "themes:list" | "theme:list" if args.is_empty() => self.storage.as_ref().map_or_else(
-                || Ok(json!([])),
-                |storage| crate::folders::installed_themes(storage.root()),
-            ),
+            "themes:list" | "theme:list" if args.is_empty() => self
+                .theme_workspace
+                .as_deref()
+                .map_or_else(|| Ok(json!([])), crate::folders::installed_themes),
             "links:docs" | "links:backlinks" | "fs:articles" => Ok(json!([])),
             "dialog:openFolder"
             | "menu:data"

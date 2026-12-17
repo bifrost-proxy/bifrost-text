@@ -76,6 +76,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var initialSettings: [String:Any]?
     private var lockedRestoreBridge: NativeBridge?
     private var attemptedChildRecovery = false
+    private var diagnosticOpenedThemeFolder: URL?
     private var appRoot: PreviewApplication { coordinator ?? self }
     private var fullscreenTarget: Bool?
     var window: NSWindow!
@@ -100,7 +101,10 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
             .appendingPathComponent("bifrost-text Review", isDirectory: true)
         let workspace = hostWorkspace ?? explicitWorkspace ?? (snapshotOnly ? nil : isolatedWorkspace)
         hostWorkspace=workspace
-        guard let bridge = lockedRestoreBridge ?? NativeBridge(fixture: root.appendingPathComponent("fixture.json"), workspace: workspace, settings:initialSettings) else {
+        let profile = coordinator?.hostWorkspace ?? workspace
+        guard let bridge = lockedRestoreBridge ?? NativeBridge(fixture: root.appendingPathComponent("fixture.json"),
+                                                               workspace: workspace, themeWorkspace: profile,
+                                                               settings:initialSettings) else {
             previewFail("Rust core could not load the synthetic fixture")
         }
         if coordinator == nil, snapshotOnly, let i = args.firstIndex(of:"--file-fixture"), i+1 < args.count {
@@ -114,6 +118,19 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         }
         self.bridge=bridge
         lockedRestoreBridge = nil
+        if snapshotOnly, let profile,
+           args.contains("--verify-child-draft-seed") || args.contains("--verify-child-draft-restore") {
+            bridge.diagnosticThemeFolderOpener = { [weak self] url in
+                self?.diagnosticOpenedThemeFolder = url
+                return true
+            }
+            if coordinator == nil, args.contains("--verify-child-draft-seed") {
+                approvedOpenQueue = [profile.appendingPathComponent("预置记录.md")]
+            }
+            if coordinator != nil, args.contains("--verify-child-draft-save") {
+                bridge.diagnosticSaveDestination = profile.appendingPathComponent("恢复另存.md")
+            }
+        }
         if coordinator == nil, snapshotOnly, let path=explicitWorkspace,
            args.contains("--verify-import") || args.contains("--verify-import-reopen") {
             bridge.importFixture = (path.appendingPathComponent("中文 导入.md"),
@@ -221,7 +238,8 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         for (id,url,_) in candidates.sorted(by: { $0.2 > $1.2 }) {
             if children.count >= 8 { break }
             guard children[id] == nil,
-                  let restored = NativeBridge(fixture:root.appendingPathComponent("fixture.json"), workspace:url, restoreChildDrafts:true),
+                  let restored = NativeBridge(fixture:root.appendingPathComponent("fixture.json"), workspace:url,
+                                              themeWorkspace:hostWorkspace, restoreChildDrafts:true),
                   restored.hasChildDrafts() else { continue }
             addWindow(inherit:nil,files:[],id:id,recovered:(url,restored))
         }
@@ -399,17 +417,54 @@ extension PreviewApplication {
                     }
                     throw NSError(domain:message,code:1)
                 }
-                func entry(_ id: String,_ menu: NSMenu) -> NSMenuItem? {
-                    for item in menu.items {
-                        if (item.representedObject as? [String])?.first == id { return item }
-                        if let submenu = item.submenu, let found = entry(id,submenu) { return found }
-                    }
-                    return nil
+                func items(_ menu: NSMenu) -> [NSMenuItem] {
+                    menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
                 }
-                func press(_ id: String,_ host: PreviewApplication) throws {
-                    guard let item = entry(id,host.menus.menu),item.isEnabled,let action=item.action,
+                func press(_ id: String,_ host: PreviewApplication, argument: String? = nil) throws {
+                    let expected = argument.map { [id,$0] } ?? [id]
+                    guard let item = items(host.menus.menu).first(where: {
+                        $0.representedObject as? [String] == expected
+                    }),item.isEnabled,let action=item.action,
                           NSApp.sendAction(action,to:item.target,from:item) else {
                         throw NSError(domain:"Could not dispatch "+id,code:1)
+                    }
+                }
+                guard let profile = hostWorkspace?.resolvingSymlinksInPath() else {
+                    throw NSError(domain:"Isolated test profile missing",code:1)
+                }
+                let args = CommandLine.arguments
+                let savesRecent = !args.contains("--verify-child-recent-off")
+                let saving = args.contains("--verify-child-draft-save")
+                func shownRecents(_ host: PreviewApplication) -> [String] {
+                    items(host.menus.menu).filter {
+                        ($0.representedObject as? [String])?.first == "desktop.recent"
+                    }.map(\.title)
+                }
+                func checkSharedTheme(_ host: PreviewApplication) async throws {
+                    func themeID() -> String? {
+                        items(host.menus.menu).compactMap { item in
+                            (item.representedObject as? [String]).flatMap { parts in
+                                parts.count == 2 && parts[0] == "theme.set" && parts[1].hasPrefix("custom-") ? parts[1] : nil
+                            }
+                        }.first
+                    }
+                    try await until("Shared custom theme missing in native menu") { themeID() != nil }
+                    guard let id = themeID() else { throw NSError(domain:"Theme ID missing",code:1) }
+                    try press("theme.openFolder",host)
+                    try await until("Open Theme Folder did not route to the app profile") {
+                        host.diagnosticOpenedThemeFolder?.path == profile.appendingPathComponent("themes").path
+                    }
+                    try press("theme.set",host,argument:"mo")
+                    try await until("Built-in theme did not clear custom CSS") {
+                        try await host.web.callAsyncJavaScript("""
+                            return !getComputedStyle(document.documentElement).getPropertyValue('--bdoc-child-theme').trim();
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                    }
+                    try press("theme.set",host,argument:id)
+                    try await until("Shared custom CSS not applied") {
+                        try await host.web.callAsyncJavaScript("""
+                            return getComputedStyle(document.documentElement).getPropertyValue('--bdoc-child-theme').trim() === 'shared';
+                            """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
                     }
                 }
                 try await until("Root catalog") { self.catalogReady }
@@ -431,12 +486,55 @@ extension PreviewApplication {
                             """,arguments:[:],in:nil,contentWorld:.page)) as? Bool ?? true) else {
                         throw NSError(domain:"Draft leaked into root window",code:1)
                     }
+                    // Observe the restored preference before any theme or
+                    // preference action could repair an incorrectly initialized menu.
+                    let before = shownRecents(child)
+                    guard savesRecent ? (before.count == 1 && before[0].contains("预置记录.md")) : before.isEmpty else {
+                        throw NSError(domain:"Restored Recent menu did not respect saved preference",code:1)
+                    }
+                    let denied = try await child.web.callAsyncJavaScript("""
+                        try {
+                            await window.__TAURI_INTERNALS__.invoke('ipc',{channel:'fs:read',args:[path]});
+                            return false;
+                        } catch { return true; }
+                        """,arguments:["path":profile.appendingPathComponent("预置记录.md").path],in:nil,contentWorld:.page)
+                    guard denied as? Bool == true else { throw NSError(domain:"Restored window inherited a file grant",code:1) }
+                    if saving {
+                        try press("file.saveAs",child)
+                        try await until("Recovered child Save As did not complete") {
+                            try await child.web.callAsyncJavaScript("""
+                                return document.querySelector('.tab.is-active')?.textContent.includes('恢复另存.md') === true;
+                                """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                        }
+                        let after = shownRecents(child)
+                        guard savesRecent ? (after.count == 2 && after[0].contains("恢复另存.md")) : after.isEmpty else {
+                            throw NSError(domain:"Actual Save As did not respect saved Recent preference",code:1)
+                        }
+                    }
+                    print("MAC_CHILD_RECENT_OK enabled=\(savesRecent) saved=\(saving)")
+                    try await checkSharedTheme(child)
+                    print("MAC_CHILD_THEME_OK restored window")
                     print("MAC_CHILD_DRAFT_OK one child one persisted draft")
                     fflush(stdout); NSApp.terminate(nil)
                 } else {
+                    try await checkSharedTheme(self)
+                    try await until("Authorized Recent fixture was not recorded") {
+                        shownRecents(self).contains { $0.contains("预置记录.md") }
+                    }
                     try press("file.newWindow",self)
                     try await until("Child catalog") { self.children.count == 1 && self.children.values.first?.catalogReady == true }
                     guard let child = children.values.first else { throw NSError(domain:"No child",code:1) }
+                    try await checkSharedTheme(child)
+                    print("MAC_CHILD_THEME_OK root and fresh child")
+                    if !savesRecent {
+                        let disabled = try await child.web.callAsyncJavaScript("""
+                            const s=await window.__TAURI_INTERNALS__.invoke('ipc',{
+                                channel:'settings:set',args:[{general:{saveRecent:false}}]
+                            });
+                            return s.general.saveRecent === false;
+                            """,arguments:[:],in:nil,contentWorld:.page)
+                        guard disabled as? Bool == true else { throw NSError(domain:"Could not persist Recent=false",code:1) }
+                    }
                     try press("file.new",child)
                     try await until("Empty unsaved tab") {
                         try await child.web.callAsyncJavaScript("""

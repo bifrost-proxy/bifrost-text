@@ -423,6 +423,37 @@ fn custom_css_themes_are_bounded_local_and_stable() {
 }
 
 #[test]
+fn child_themes_are_scoped_to_its_own_app_profile() {
+    let parent = Temp::new();
+    let other = Temp::new();
+    for (profile, theme) in [(&parent, "shared-dark.css"), (&other, "outside-dark.css")] {
+        let themes = profile.0.join("themes");
+        std::fs::create_dir(&themes).unwrap();
+        std::fs::write(themes.join(theme), b":root { --paper: #172839 }").unwrap();
+    }
+    let defaults: Value =
+        serde_json::from_str(include_str!("../../Fixtures/defaults.json")).unwrap();
+    let child = parent.0.join("windows").join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    let open = |profile: &Temp| {
+        Core::new(json!({
+            "markdown":"# 示例", "defaults":defaults, "workspace":child,
+            "themeWorkspace":profile.0.canonicalize().unwrap(),
+        }))
+        .unwrap()
+    };
+    let mut accepted = open(&parent);
+    let themes = call(&mut accepted, "themes:list", json!([])).unwrap();
+    assert_eq!(themes.as_array().unwrap().len(), 1);
+    assert_eq!(themes[0]["name"], "shared-dark");
+    drop(accepted);
+    assert_eq!(
+        call(&mut open(&other), "themes:list", json!([])).unwrap(),
+        json!([])
+    );
+}
+
+#[test]
 fn chosen_file_rename_transfers_grant_and_never_overwrites() {
     let temp = Temp::new();
     let src = temp.0.join("原 文件.md");

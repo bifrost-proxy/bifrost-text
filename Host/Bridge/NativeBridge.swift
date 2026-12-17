@@ -6,7 +6,7 @@ import WebKit
 final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let exports = DocumentExport()
     private let picker = NativeFilePicker()
-    private let workspace: URL?
+    private let themeWorkspace: URL?
     private var localFiles: Set<String> = []
     var openedFile: ((URL,URL?) -> Void)?
     var recentChanged: ((Bool) -> Void)?
@@ -14,6 +14,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         ? NSPasteboard.withUniqueName() : .general
     // Only supplied by the extracted-package test, never by renderer input.
     var importFixture: (input: URL, output: URL, reopen: Bool)?
+    var diagnosticSaveDestination: URL?
+    var diagnosticThemeFolderOpener: ((URL) -> Bool)?
     var desktopNewWindow: (([URL]) -> Bool)?
     var desktopClose: ((Bool) -> Void)?
     var desktopThemeList: ((Any) -> Void)?
@@ -22,10 +24,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let restoreChildDrafts: Bool
     private static let limit = 8 * 1024 * 1024
 
-    init?(fixture: URL, workspace: URL?, settings: [String:Any]?=nil, restoreChildDrafts: Bool = false) {
+    init?(fixture: URL, workspace: URL?, themeWorkspace: URL? = nil,
+          settings: [String:Any]? = nil, restoreChildDrafts: Bool = false) {
         guard let fixtureData = try? Data(contentsOf: fixture),
               var input = (try? JSONSerialization.jsonObject(with: fixtureData)) as? [String: Any] else { return nil }
         if let workspace { input["workspace"] = workspace.path }
+        let profile = (themeWorkspace ?? workspace)?.resolvingSymlinksInPath()
+        if let profile { input["themeWorkspace"] = profile.path }
         if let settings, var defaults=input["defaults"] as? [String:Any] {
             var inherited=settings
             if var general=inherited["general"] as? [String:Any] { general["onLaunch"]="new"; inherited["general"]=general }
@@ -38,7 +43,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
               }) else { return nil }
         self.handle = core
         self.restoreChildDrafts = restoreChildDrafts
-        self.workspace = workspace?.resolvingSymlinksInPath()
+        self.themeWorkspace = profile
     }
 
     deinit { inkora_core_free(handle) }
@@ -129,24 +134,6 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                    else { self.respond(value ?? NSNull(),replyHandler) }
                }) { return }
             switch channel {
-            case "window:init" where restoreChildDrafts:
-                guard let args = request["args"] as? [Any], args.isEmpty,
-                      var boot = coreValue(data) as? [String:Any],
-                      var settings = boot["settings"] as? [String:Any],
-                      var general = settings["general"] as? [String:Any],
-                      var initial = boot["init"] as? [String:Any] else {
-                    replyHandler(nil,"无法恢复此编辑窗口"); return
-                }
-                // A fresh secondary window deliberately starts empty. Override
-                // that launch mode for this recovery response only; do not
-                // change the user's saved preferences or persist a path grant.
-                general["onLaunch"] = "restore"
-                settings["general"] = general
-                boot["settings"] = settings
-                initial["files"] = [String]()
-                boot["init"] = initial
-                respond(boot,replyHandler)
-                return
             case "window:new":
                 guard let args=request["args"] as? [[String:Any]], args.count==1,
                       args[0].keys.allSatisfy({$0=="files"}) else { replyHandler(nil,"无效的新窗口参数"); return }
@@ -218,7 +205,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 respond(NSNull(),replyHandler)
                 return
             case "shell:openPath" where (request["args"] as? [String]) == ["/preview/themes"]:
-                guard let workspace, !CommandLine.arguments.contains("--snapshot-only") else {
+                guard let workspace = themeWorkspace,
+                      !CommandLine.arguments.contains("--snapshot-only") || diagnosticThemeFolderOpener != nil else {
                     replyHandler(nil, "当前测试模式不打开主题目录"); return
                 }
                 let directory=workspace.appendingPathComponent("themes",isDirectory:true)
@@ -232,7 +220,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard let values=try? directory.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),
                       values.isDirectory==true,values.isSymbolicLink != true,
                       directory.resolvingSymlinksInPath().deletingLastPathComponent().path==workspace.path,
-                      NSWorkspace.shared.open(directory) else {
+                      (diagnosticThemeFolderOpener?(directory) ?? NSWorkspace.shared.open(directory)) else {
                     replyHandler(nil,"主题目录不可用"); return
                 }
                 respond(NSNull(),replyHandler)
@@ -287,9 +275,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                     catch { replyHandler(nil,error.localizedDescription) }
                 }
                 return
-            case "dialog:save" where importFixture?.reopen == false:
-                guard let fixture = importFixture else { return }
-                do { respond(try grant(fixture.output, mayCreate:true),replyHandler) }
+            case "dialog:save" where diagnosticSaveDestination != nil || importFixture?.reopen == false:
+                guard let destination = diagnosticSaveDestination ?? importFixture?.output else { return }
+                do { respond(try grant(destination, mayCreate:true),replyHandler) }
                 catch { replyHandler(nil,error.localizedDescription) }
                 return
             case "dialog:save" where !CommandLine.arguments.contains("--snapshot-only"):
@@ -322,8 +310,25 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             case "fs:write":
                 if let id=args.first as? String,localFiles.contains(id) {openedFile?(URL(fileURLWithPath:id),nil)}
             case "window:init":
-                if let x=decoded["value"] as? [String:Any],let s=x["settings"] as? [String:Any],
-                   let g=s["general"] as? [String:Any],let flag=g["saveRecent"] as? Bool { recentChanged?(flag) }
+                if var boot = decoded["value"] as? [String:Any],
+                   var settings = boot["settings"] as? [String:Any],
+                   var general = settings["general"] as? [String:Any] {
+                    if let flag = general["saveRecent"] as? Bool { recentChanged?(flag) }
+                    if restoreChildDrafts {
+                        guard args.isEmpty, var initial = boot["init"] as? [String:Any] else {
+                            replyHandler(nil,"无法恢复此编辑窗口"); return
+                        }
+                        // Override launch mode for only this response. Do not
+                        // change saved preferences or grant any file paths.
+                        general["onLaunch"] = "restore"
+                        settings["general"] = general
+                        boot["settings"] = settings
+                        initial["files"] = [String]()
+                        boot["init"] = initial
+                        respond(boot,replyHandler)
+                        return
+                    }
+                }
             case "settings:set","settings:replace":
                 if let s=decoded["value"] as? [String:Any],let g=s["general"] as? [String:Any],
                    let flag=g["saveRecent"] as? Bool { recentChanged?(flag) }
