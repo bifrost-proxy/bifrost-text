@@ -74,6 +74,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
     private var openDelivery: UUID?
     private var openAttempts = 0
     private var recordOnRead: Set<String> = []
+    private var rejectedOpenNames: [String] = []
     private weak var lastKeyEditor: PreviewApplication?
     private var deferredAppOpens: [URL] = []
     private var hostWorkspace: URL?
@@ -267,6 +268,7 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         editorClosed = true
         web?.configuration.userContentController.removeScriptMessageHandler(forName:"inkoraCore", contentWorld:.page)
         recordOnRead.removeAll()
+        rejectedOpenNames.removeAll()
         // An already dispatched batch belongs to its original target until
         // WebKit answers; only its failed delivery may be routed again.
         let queued = openDelivery == nil ? takeOpenQueue() : []
@@ -279,6 +281,9 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         } else if !queued.isEmpty {
             DispatchQueue.main.async { root.routeApplicationOpens(queued.filter(\.reroute).map(\.url)) }
         }
+    }
+    func windowDidEndSheet(_ notification:Notification) {
+        DispatchQueue.main.async { [weak self] in self?.presentRejectedOpens() }
     }
     func webViewDidClose(_ webView:WKWebView) { window?.performClose(nil) }
 
@@ -342,10 +347,32 @@ final class PreviewApplication: NSObject, NSApplicationDelegate, WKNavigationDel
         let attempt = UUID()
         openDelivery = attempt
         let deliveries = batch.compactMap { entry -> (ApprovedOpen,String)? in
-            guard let id = try? bridge.grant(entry.url,mayCreate:false), id.utf16.count <= 4096 else { return nil }
+            guard let id = try? bridge.grant(entry.url,mayCreate:false), id.utf16.count <= 4096 else {
+                if rejectedOpenNames.count < 6 {
+                    let name = entry.url.lastPathComponent.unicodeScalars.filter {
+                        !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+                    }
+                    let label = String(String.UnicodeScalarView(name)).prefix(100)
+                    rejectedOpenNames.append(label.isEmpty ? "未命名文件" : String(label))
+                }
+                return nil
+            }
             return (entry,id)
         }
+        presentRejectedOpens()
         sendOpenBatch(deliveries, on:web, token:attempt)
+    }
+
+    private func presentRejectedOpens() {
+        guard !hideWindow, !editorClosed, !rejectedOpenNames.isEmpty,
+              let window, window.attachedSheet == nil else { return }
+        let names = rejectedOpenNames.joined(separator:"、")
+        rejectedOpenNames.removeAll()
+        let alert = NSAlert()
+        alert.messageText = "无法打开文档"
+        alert.informativeText = names + "\n请确认文件存在、可读，且是 UTF-8 编码的 Markdown 或文本。"
+        alert.addButton(withTitle:"确定")
+        alert.beginSheetModal(for:window)
     }
 
     private func sendOpenBatch(_ deliveries:[(ApprovedOpen,String)], on web:WKWebView, token:UUID) {
@@ -592,6 +619,19 @@ extension PreviewApplication {
                       try await opened(survivor,"survivor") else {
                     throw NSError(domain:"Undecodable document was handed to the renderer",code:1)
                 }
+                try await until("The surviving editor did not show its own rejection") {
+                    survivor.window.attachedSheet != nil
+                }
+                @MainActor func labels(_ view:NSView) -> [String] {
+                    let own = (view as? NSTextField).map { [$0.stringValue] } ?? []
+                    return own + view.subviews.flatMap { labels($0) }
+                }
+                guard let sheet = survivor.window.attachedSheet, let content = sheet.contentView,
+                      labels(content).contains(where:{$0.contains("invalid.md") && !$0.contains(profile.path)}),
+                      window.attachedSheet == nil else {
+                    throw NSError(domain:"Rejection was not a basename-only sheet owned by the selected editor",code:1)
+                }
+                survivor.window.endSheet(sheet)
                 let names = recent?.entries.map(\.filename) ?? []
                 guard names.sorted() == ["active.md","cold.md","queued.md","survivor.md"] else {
                     throw NSError(domain:"Missing, duplicate, or history-only file: \(names)",code:1)
