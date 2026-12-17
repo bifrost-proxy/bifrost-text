@@ -410,17 +410,17 @@ extension PreviewApplication {
     @MainActor private func verifyChildDraft(reopen: Bool) {
         Task { @MainActor in
             do {
-                func until(_ message: String,_ ready: () async throws -> Bool) async throws {
+                @MainActor func until(_ message: String,_ ready: @MainActor () async throws -> Bool) async throws {
                     for _ in 0..<220 {
                         if try await ready() { return }
                         try await Task.sleep(nanoseconds:50_000_000)
                     }
                     throw NSError(domain:message,code:1)
                 }
-                func items(_ menu: NSMenu) -> [NSMenuItem] {
+                @MainActor func items(_ menu: NSMenu) -> [NSMenuItem] {
                     menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
                 }
-                func press(_ id: String,_ host: PreviewApplication, argument: String? = nil) throws {
+                @MainActor func press(_ id: String,_ host: PreviewApplication, argument: String? = nil) throws {
                     let expected = argument.map { [id,$0] } ?? [id]
                     guard let item = items(host.menus.menu).first(where: {
                         $0.representedObject as? [String] == expected
@@ -435,13 +435,13 @@ extension PreviewApplication {
                 let args = CommandLine.arguments
                 let savesRecent = !args.contains("--verify-child-recent-off")
                 let saving = args.contains("--verify-child-draft-save")
-                func shownRecents(_ host: PreviewApplication) -> [String] {
+                @MainActor func shownRecents(_ host: PreviewApplication) -> [String] {
                     items(host.menus.menu).filter {
                         ($0.representedObject as? [String])?.first == "desktop.recent"
                     }.map(\.title)
                 }
-                func checkSharedTheme(_ host: PreviewApplication) async throws {
-                    func themeID() -> String? {
+                @MainActor func checkSharedTheme(_ host: PreviewApplication) async throws {
+                    @MainActor func themeID() -> String? {
                         items(host.menus.menu).compactMap { item in
                             (item.representedObject as? [String]).flatMap { parts in
                                 parts.count == 2 && parts[0] == "theme.set" && parts[1].hasPrefix("custom-") ? parts[1] : nil

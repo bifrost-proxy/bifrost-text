@@ -32,7 +32,8 @@ def verify(recent_enabled):
                 end = time.monotonic() + 45
                 while 'MAC_CHILD_DRAFT_SEEDED' not in test_log.read_text(encoding='utf-8'):
                     if seed.poll() is not None or time.monotonic() >= end:
-                        sys.exit('Could not persist synthetic draft: ' + test_log.read_text(encoding='utf-8'))
+                        sys.exit(f'Could not persist synthetic draft (exit={seed.poll()}): '
+                                 + test_log.read_text(encoding='utf-8'))
                     time.sleep(0.05)
                 if 'MAC_CHILD_THEME_OK root and fresh child' not in test_log.read_text(encoding='utf-8'):
                     sys.exit('App profile theme did not reach both windows')
