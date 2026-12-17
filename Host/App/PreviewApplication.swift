@@ -587,11 +587,10 @@ extension PreviewApplication {
                 }
 
                 application(NSApp,open:[files[4]])
-                try await until("Invalid document was not rejected by the live editor") {
-                    try await survivor.web.callAsyncJavaScript("""
-                        return document.querySelector('.toasts')?.textContent.includes('invalid.md') === true &&
-                               ![...document.querySelectorAll('.tab .tab-title')].some(t=>t.textContent === 'invalid.md');
-                        """,arguments:[:],in:nil,contentWorld:.page) as? Bool == true
+                guard survivor.openDelivery == nil, survivor.approvedOpenQueue.isEmpty,
+                      try await denied(survivor,files[4]),
+                      try await opened(survivor,"survivor") else {
+                    throw NSError(domain:"Undecodable document was handed to the renderer",code:1)
                 }
                 let names = recent?.entries.map(\.filename) ?? []
                 guard names.sorted() == ["active.md","cold.md","queued.md","survivor.md"] else {
